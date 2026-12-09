@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它。
 /// 未签名安装时 App Group 可能不生效，选不出可用组时在界面上显示
 /// 明确报错，不静默丢弃。本文件不引用主 App 的任何类型。
-final class ShareViewController: UIViewController, NSExtensionRequestHandling {
+final class ShareViewController: UIViewController {
 
     private let appGroupID = "group.com.ios.cfst-gui"
     private let inboxFolder = "Inbox"
