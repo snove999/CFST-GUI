@@ -154,9 +154,9 @@ public final class DownloadProber: @unchecked Sendable {
                 return try await attemptSpeedEndpoint(
                     ip: ip, port: port, domain: domain, config: config, upstream: upstream
                 )
-            } catch is CancellationError {
+            } catch let error as CancellationError {
                 // 取消立即向上传，不进静态回落。
-                throw
+                throw error
             } catch let error as DownloadError {
                 lastError = error
                 if case .unacceptableStatus(let code) = error, code == 429 {
@@ -174,8 +174,8 @@ public final class DownloadProber: @unchecked Sendable {
             guard let url = URL(string: urlString) else { continue }
             do {
                 return try await attemptStatic(url: url, config: config)
-            } catch is CancellationError {
-                throw
+            } catch let error as CancellationError {
+                throw error
             } catch {
                 lastError = error
                 continue

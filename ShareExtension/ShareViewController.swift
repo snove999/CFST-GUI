@@ -222,7 +222,11 @@ final class ShareViewController: UIViewController {
                 return
             }
             self.extensionContext?.open(url) { [weak self] _ in
-                self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+                // open 的回调不在主 actor 上，extensionContext 是主 actor 隔离的，
+                // 直接访问会报 main actor 警告；跳回主 actor 再 completeRequest。
+                Task { @MainActor [weak self] in
+                    self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+                }
             }
         }
     }
