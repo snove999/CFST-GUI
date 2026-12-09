@@ -273,6 +273,14 @@ public enum SchedulerCalculation {
 /// 不等于通用定时任务功能：定时任务已删除，但该机制保留
 ///（identifier、注册、onRefreshTask 钩子），当前无定时功能调用它；
 /// 需要后台唤醒的调用方可经 scheduleRefresh(earliestBeginDate:) 提交。
+/// BGAppRefreshTask 不是 Sendable，不能直接抓进 Task。
+/// 盒子在注册回调里同步创建（不跨隔离域），Task 只抓盒子 + @Sendable 回调。
+/// 与 LatencyProber 的 NWConnectionBox 同一写法，那个已在构建 #4/#5 通过。
+private final class BGTaskBox: @unchecked Sendable {
+    let task: BGAppRefreshTask
+    init(_ task: BGAppRefreshTask) { self.task = task }
+}
+
 public final class SchedulerService: Sendable {
 
     /// 通用后台刷新任务 identifier（Info.plist 的
@@ -315,8 +323,11 @@ public final class SchedulerService: Sendable {
             using: nil
         ) { [weak self] task in
             guard let task = task as? BGAppRefreshTask else { return }
-            Task { @MainActor in
-                await self?.handleRefresh(task: task)
+            let box = BGTaskBox(task)
+            let onRefresh = self?.onRefreshTask
+            Task { [box, onRefresh] in
+                let finished = await onRefresh?() ?? false
+                box.task.setTaskCompleted(success: finished)
             }
         }
     }
@@ -341,8 +352,11 @@ public final class SchedulerService: Sendable {
                 using: nil
             ) { [weak self] task in
                 guard let task = task as? BGAppRefreshTask else { return }
-                Task { @MainActor in
-                    await self?.handleCanary(task: task, level: level)
+                let box = BGTaskBox(task)
+                let onCanary = self?.onCanaryTask
+                Task { [box, onCanary, level] in
+                    let finished = await onCanary?(level) ?? false
+                    box.task.setTaskCompleted(success: finished)
                 }
             }
         }
@@ -388,17 +402,4 @@ public final class SchedulerService: Sendable {
         }
     }
 
-    private func handleRefresh(task: BGAppRefreshTask) async {
-        let finished = await onRefreshTask?() ?? false
-        task.setTaskCompleted(success: finished)
-    }
-
-    /// 金丝雀任务分发：按 identifier 对应的级别调 onCanaryTask，
-    /// 执行逻辑在 CanaryService；下一次调度由 onCanaryTask 完成后
-    /// 调用方重新调 scheduleCanary(config:)（与 handleRefresh 同模式，
-    /// 本服务不持有配置）。
-    private func handleCanary(task: BGAppRefreshTask, level: CanaryLevel) async {
-        let finished = await onCanaryTask?(level) ?? false
-        task.setTaskCompleted(success: finished)
-    }
 }
