@@ -1,0 +1,179 @@
+import UIKit
+import UniformTypeIdentifiers
+
+/// Share Extension：接收其它 App 分享来的 IP 清单文件 / 文本，
+/// 写入 App Group 共享容器，供主 App 读取。
+///
+/// 配置组 group.com.ios.cfst-gui 是首选组，不是唯一组：解析时先读
+/// Bundle.main 里 embedded.mobileprovision 的
+/// Entitlements.com.apple.security.application-groups，候选组 = provision 组
+/// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它。
+/// 未签名安装时 App Group 可能不生效，选不出可用组时在界面上显示
+/// 明确报错，不静默丢弃。本文件不引用主 App 的任何类型。
+final class ShareViewController: UIViewController, NSExtensionRequestHandling {
+
+    private let appGroupID = "group.com.ios.cfst-gui"
+    private let inboxFolder = "Inbox"
+
+    private let statusLabel: UILabel = {
+        let label = UILabel()
+        label.text = "正在导入到 CFST-GUI…"
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        view.addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+        ])
+        importSharedItems()
+    }
+
+    // MARK: - 导入
+
+    private func importSharedItems() {
+        guard let items = extensionContext?.inputItems as? [NSExtensionItem], !items.isEmpty else {
+            finish(message: "没有可导入的内容")
+            return
+        }
+
+        let inboxURL: URL
+        do {
+            inboxURL = try sharedInboxURL()
+        } catch ShareInboxError.noAccessibleAppGroup {
+            finish(message: "签名未提供可访问的 App Group。请为主 App 和 Share Extension 授予同一个有效 App Group 后重新签名。")
+            return
+        } catch ShareInboxError.createDirectoryFailed(let error) {
+            finish(message: "创建收件箱目录失败：\(error.localizedDescription)")
+            return
+        } catch {
+            finish(message: "共享容器不可用（\(error.localizedDescription)）")
+            return
+        }
+
+        let group = DispatchGroup()
+        var importedCount = 0
+        var failedCount = 0
+
+        for item in items {
+            for provider in item.attachments ?? [] {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    group.enter()
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] data, _ in
+                        defer { group.leave() }
+                        guard let self, let url = data as? URL else { failedCount += 1; return }
+                        if self.copyFile(at: url, to: inboxURL) { importedCount += 1 } else { failedCount += 1 }
+                    }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                    group.enter()
+                    provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] data, _ in
+                        defer { group.leave() }
+                        guard let self, let text = data as? String else { failedCount += 1; return }
+                        if self.saveText(text, to: inboxURL) { importedCount += 1 } else { failedCount += 1 }
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            self?.finish(message: "已导入 \(importedCount) 项" + (failedCount > 0 ? "，失败 \(failedCount) 项" : ""))
+        }
+    }
+
+    // MARK: - 共享容器
+
+    /// 共享容器解析失败的两种情况：无可用组 / 目录创建失败。
+    private enum ShareInboxError: Error {
+        case noAccessibleAppGroup
+        case createDirectoryFailed(Error)
+    }
+
+    /// 读 embedded.mobileprovision 里的 App Group 列表；无 provision
+    /// 或解析失败时返回 []（配置组仍在候选里）。
+    private func provisionGroups() -> [String] {
+        guard let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: profile),
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else { return [] }
+        return entitlements["com.apple.security.application-groups"] as? [String] ?? []
+    }
+
+    /// 解析并选中一个可访问的共享容器：候选组 = provision 组 + 配置组
+    /// （appGroupID）；优先用配置组，否则仅当恰有一个可访问组时用它；
+    /// 选不出时抛 noAccessibleAppGroup。本函数是唯一调用
+    /// containerURL(forSecurityApplicationGroupIdentifier:) 的地方。
+    private func resolveContainer() throws -> (group: String, url: URL) {
+        var candidates = provisionGroups()
+        if !candidates.contains(appGroupID) {
+            candidates.append(appGroupID)
+        }
+        let accessible = candidates.compactMap { group -> (String, URL)? in
+            guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
+            return (group, url)
+        }
+        if let selected = accessible.first(where: { $0.0 == appGroupID })
+            ?? (accessible.count == 1 ? accessible.first : nil) {
+            return selected
+        }
+        throw ShareInboxError.noAccessibleAppGroup
+    }
+
+    private func sharedInboxURL() throws -> URL {
+        let container = try resolveContainer().url
+        let inbox = container.appendingPathComponent(inboxFolder, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            return inbox
+        } catch {
+            throw ShareInboxError.createDirectoryFailed(error)
+        }
+    }
+
+    private func copyFile(at sourceURL: URL, to inboxURL: URL) -> Bool {
+        // 分享进来的文件 URL 可能是安全作用域资源，先进入作用域再复制。
+        let needsScope = sourceURL.startAccessingSecurityScopedResource()
+        defer { if needsScope { sourceURL.stopAccessingSecurityScopedResource() } }
+        let destination = inboxURL.appendingPathComponent(sourceURL.lastPathComponent)
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func saveText(_ text: String, to inboxURL: URL) -> Bool {
+        let fileName = "shared-\(Int(Date().timeIntervalSince1970)).txt"
+        let destination = inboxURL.appendingPathComponent(fileName)
+        do {
+            try text.write(to: destination, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - 完成
+
+    private func finish(message: String) {
+        statusLabel.text = message
+        // 短暂展示结果后关闭扩展。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+        }
+    }
+}
