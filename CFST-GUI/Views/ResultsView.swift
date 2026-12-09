@@ -260,6 +260,11 @@ struct ResultsView: View {
                     infoChip(label: "速度", value: row.downloadMbps.map { String(format: "%.2f MB/s", $0) } ?? "-")
                     infoChip(label: "收到", value: formatBytes(row.receivedBytes))
                 }
+                if let note = row.note, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryText)
+                }
                 HStack(spacing: 10) {
                     Button(isRetesting ? "重测中…" : "重测") { retest(row) }
                         .buttonStyle(.bordered)

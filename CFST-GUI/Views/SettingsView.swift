@@ -65,9 +65,13 @@ struct SettingsView: View {
 
     @EnvironmentObject private var appState: AppState
 
-    // MARK: - 网络（DoH 测试输入；DoH 端点由 DoHService 固定为 dns.alidns.com）
+    // MARK: - 网络（DoH 测试输入；DoH 端点由 DoHService 固定为 dns.alidns.com，
+    // 测试域名默认填端点主机名 dns.alidns.com，界面上直接显示填好的值）
 
-    @State private var dohDomain: String = ""
+    /// DoH 测试域名默认值：阿里 DoH 端点的主机名，唯一来源是 DoHService.endpoint。
+    private static let defaultDoHTestDomain = DoHService.endpoint.host ?? "dns.alidns.com"
+
+    @State private var dohDomain: String = Self.defaultDoHTestDomain
     @State private var dohResult: String? = nil
 
     // MARK: - 金丝雀（CanaryConfig，UserDefaults 持久化）
@@ -166,7 +170,7 @@ struct SettingsView: View {
     /// 启动加载：AppConfig 由 AppState.loadInitialState() 读入，本处不重复读；
     /// 金丝雀/WebDAV（UserDefaults）、Telegram/WebDAV 凭证存在性（Keychain）。
     private func loadAll() async {
-        dohDomain = appState.config.cfip.domain
+        dohDomain = Self.defaultDoHTestDomain
         canary = SchedulerService.loadCanaryConfig()
         level3DailyTimesText = canary.level3DailyTimes.joined(separator: ",")
         webdavURL = UserDefaults.standard.string(forKey: Self.webdavURLDefaultsKey) ?? ""
@@ -225,7 +229,7 @@ struct SettingsView: View {
     private func testDoH() {
         let hostname = dohDomain.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hostname.isEmpty else {
-            statusMessage = "DoH 测试：请先填写域名（默认取测速域名）"
+            statusMessage = "DoH 测试：请先填写域名（默认 dns.alidns.com）"
             return
         }
         Task {
@@ -809,7 +813,7 @@ struct SettingsView: View {
                 let (snapshot, _) = try await ConfigStore.shared.loadTyped(AppConfig.self)
                 await MainActor.run {
                     appState.config = snapshot.normalized()
-                    dohDomain = appState.config.cfip.domain
+                    dohDomain = Self.defaultDoHTestDomain
                     statusMessage = "WebDAV 还原成功，已重新加载配置"
                 }
             } catch {

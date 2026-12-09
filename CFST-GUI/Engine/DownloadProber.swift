@@ -334,8 +334,8 @@ public final class DownloadProber: @unchecked Sendable {
 // MARK: - 单流代理
 
 /// 单流下载代理：按 Data 块累计，预热后字节才计入速度；
-/// 到达 byteCap 或截止时结算。证书挑战：Host 头给出域名时按该域名策略评估，
-/// 否则走系统默认处理（静态源直连域名）。
+/// 到达 byteCap 或截止时结算。证书挑战：IP 直连（Host 头给出域名）时不校验证书链，
+/// 直接接受（上游默认 verify_tls_certificate=false）；否则走系统默认处理（静态源直连域名）。
 private final class StreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Outcome: Sendable {
         var bytesAfterWarmup: Int64
@@ -441,17 +441,12 @@ private final class StreamDownloadDelegate: NSObject, URLSessionDataDelegate, @u
     ) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
-              let domain = trustDomain, !domain.isEmpty else {
+              let trustDomain, !trustDomain.isEmpty else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        let policy = SecPolicyCreateSSL(true, domain as CFString)
-        SecTrustSetPolicies(trust, policy)
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        // IP 直连（trustDomain 即 Host 头域名）：不校验证书链，直接接受。
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
     func urlSession(

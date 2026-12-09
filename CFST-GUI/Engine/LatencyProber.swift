@@ -4,12 +4,14 @@
 // 工具链：Xcode 26.6 / SDK 26.5 / Swift 6.3 / Swift Language Mode 6，iOS 18.0+
 // 只用系统框架（Foundation, Network, Security），无第三方库。
 //
-// 证书校验说明（重要）：
-// - 对 IP 字面量直连时，SNI 设为用户域名；证书链按该域名的 SSL 策略评估
-//   （SecPolicyCreateSSL + SecTrustEvaluateWithError），最低 TLS 1.2。
-//   只有评估通过才接受；不全局关闭校验，不接受任意证书。
-// - 上游 CFST-GUI 默认 verify_tls_certificate=false（不校验）；
-//   本实现按任务要求改为校验（CFIP 亦为 TLS on），属有意的更严格选择。
+// 证书校验说明（重要，2026-12-10 改回上游默认）：
+// - 对 IP 字面量直连时不校验证书链（上游 CFST-GUI 默认 verify_tls_certificate=false；
+//   CloudflareST / CFIP 拨 IP 同样不校验，只测握手与 HTTP 响应）。
+//   之前按任务要求改成的严格校验（SecPolicyCreateSSL 按域名评估）已证实误杀：
+//   179.253.229.53（DMIT）与 43.159.4.80（腾讯香港）两个非 CF 段 VPS 在 Loon 里
+//   用同一域名 wks.snove.us.ci 做 SNI 能通，在 App 里第 ① 步就因证书不匹配被拒，
+//   全判超时。注意：放行证书只过 TLS 这一关，之后仍需服务器真的回 /__gen204 或
+//   /cdn-cgi/trace，否则判不服务此域名——trojan / VLESS 节点服务器一般不回这两个端点。
 // - 连域名本身（非 IP）时走系统默认校验。
 // - NWConnection TLS 用 sec_protocol_options_set_tls_server_name 设 SNI，
 //   并用 sec_protocol_options_set_verify_block 以域名策略评估信任链。
@@ -171,8 +173,8 @@ private final class NWConnectionBox: @unchecked Sendable {
 // MARK: - IP 直连的证书校验代理
 
 /// URLSession 任务级证书校验代理。
-/// - 目标为 IP 字面量且 SNI 为用户域名时：按该域名的 SSL 策略评估证书链，
-///   通过才接受；失败则取消挑战（不降级、不放行）。
+/// - 目标为 IP 字面量时：按上游默认 verify_tls_certificate=false，不校验证书链，
+///   直接接受（只测握手与 HTTP 响应是否服务该域名）。
 /// - 目标为域名本身时：走系统默认处理。
 final class IPTrustDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let sniDomain: String
@@ -198,13 +200,7 @@ final class IPTrustDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendab
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        let policy = SecPolicyCreateSSL(true, sniDomain as CFString)
-        SecTrustSetPolicies(trust, policy)
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
 
@@ -219,7 +215,7 @@ public final class LatencyProber: @unchecked Sendable {
 
     // MARK: 会话
 
-    /// IP 直连会话：SNI=域名、最低 TLS 1.2、域名策略校验代理。
+    /// IP 直连会话：SNI=域名、最低 TLS 1.2、IP 直连不校验证书（见文件头说明）。
     private func ipSession(sniDomain: String, isIPLiteral: Bool) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
@@ -430,7 +426,7 @@ public final class LatencyProber: @unchecked Sendable {
     // MARK: TLS
 
     /// TLS 握手计时（NWConnection tls，SNI=domain，最低 TLS 1.2，
-    /// verify block 按域名 SSL 策略评估证书链；评估失败即拒绝连接）。
+    /// 不校验证书链——上游默认 verify_tls_certificate=false，只测握手耗时）。
     public func tlsHandshake(ip: String, port: Int, domain: String, timeoutMs: Int) async throws -> Double {
         try await withProbeTimeout(seconds: Double(timeoutMs) / 1000) {
             try await self.tlsHandshakeOnce(ip: ip, port: port, domain: domain)
@@ -452,13 +448,10 @@ public final class LatencyProber: @unchecked Sendable {
         }
         sec_protocol_options_set_verify_block(
             tlsOptions.securityProtocolOptions,
-            { _, trust, complete in
-                // 仅当目标为 IP 字面量且 SNI 为用户域名时，才按该域名评估证书链；
-                // 此处调用方恒为 IP 直连，故直接按域名策略评估，不放行任意证书。
-                let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
-                let policy = SecPolicyCreateSSL(true, domain as CFString)
-                SecTrustSetPolicies(secTrust, policy)
-                complete(SecTrustEvaluateWithError(secTrust, nil))
+            { _, _, complete in
+                // IP 直连不校验证书链（上游默认 verify_tls_certificate=false）；
+                // 此处调用方恒为 IP 直连，直接接受，只测握手耗时。
+                complete(true)
             },
             .main
         )
@@ -493,8 +486,8 @@ public final class LatencyProber: @unchecked Sendable {
 
     // MARK: TTFB
 
-    /// TTFB：对 https://IP/cdn-cgi/trace 取首字节（Host=domain，IP 直连校验同上）。
-    /// 会话代理即 TTFBProbe 本身：同时处理证书挑战（域名策略）与首字节回调。
+    /// TTFB：对 https://IP/cdn-cgi/trace 取首字节（Host=domain，IP 直连不校验证书）。
+    /// 会话代理即 TTFBProbe 本身：同时处理证书挑战（IP 直连直接接受）与首字节回调。
     public func ttfb(ip: String, port: Int, domain: String, timeoutMs: Int) async throws -> LatencyResult {
         guard var request = ipRequest(ip: ip, port: port, path: "/cdn-cgi/trace", domain: domain) else {
             throw LatencyError.invalidInput(ip)
@@ -622,7 +615,7 @@ private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Send
         continuation?.resume(throwing: error)
     }
 
-    // 证书挑战：IP 直连，按 SNI 域名策略评估。
+    // 证书挑战：IP 直连不校验证书链（上游默认 verify_tls_certificate=false），直接接受。
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -634,13 +627,7 @@ private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Send
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        let policy = SecPolicyCreateSSL(true, sniDomain as CFString)
-        SecTrustSetPolicies(trust, policy)
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
     func urlSession(
