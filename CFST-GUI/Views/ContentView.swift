@@ -36,7 +36,7 @@ final class AppState: ObservableObject {
     @Published var entries: [SourceEntry] = []
     @Published var profiles: [SourceProfile] = []
     @Published var activeProfileID: UUID? = nil
-    /// 本次启动分享导入的计数摘要（如“新增 3 条”）；无分享文件时为 nil。
+    /// 本次分享导入的计数摘要（如“提取 94 条，成功导入 94 条”）；无分享文件时为 nil。
     @Published var lastShareImportSummary: String? = nil
 
     /// 活动档案 ID 的 UserDefaults 键（存 UUID 字符串）。
@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
 
     private let engine = ProbeEngine()
     private var consumeTask: Task<Void, Never>?
+    private var isImportingShareFiles = false
 
     // MARK: - 后台任务（通用后台刷新 + 金丝雀 L1/L2/L3）
 
@@ -273,9 +274,19 @@ final class AppState: ObservableObject {
                 UserDefaults.standard.removeObject(forKey: Self.activeProfileIDDefaultsKey)
             }
         }
-        // ④ 分享导入：Share Extension 写进 App Group 共享容器的待处理文件。
-        // 容器不可用（未签名）时 importPendingSharedFiles 返回 []，不做任何事。
+        // ④ 分享导入（见 importPendingShareFiles，可在启动和回到前台时复用）。
+        await importPendingShareFiles()
+    }
+
+    /// 分享导入：读共享容器待处理文件，逐行提取 IP:port 后去重追加。
+    /// 启动时和回到前台时都调；无待处理文件时什么都不做，不清空已有摘要。
+    /// 并发调用直接返回，第二次调用时文件已被消费，也不会重复导入。
+    func importPendingShareFiles() async {
+        guard !isImportingShareFiles else { return }
+        isImportingShareFiles = true
+        defer { isImportingShareFiles = false }
         var shareFileCount = 0
+        var shareExtractedTotal = 0
         var shareAddedTotal = 0
         for pending in SharedContainerService.importPendingSharedFiles() {
             shareFileCount += 1
@@ -284,6 +295,7 @@ final class AppState: ObservableObject {
                 defaultPort: config.probe.tcpPort,
                 origin: "share"
             )
+            shareExtractedTotal += parsed.valid.count
             var added = 0
             for entry in parsed.valid {
                 let key = entry.dedupKey(defaultPort: config.probe.tcpPort)
@@ -297,11 +309,13 @@ final class AppState: ObservableObject {
             SharedContainerService.consumeSharedFile(relativePath: pending.relativePath)
             appendActivity(
                 title: "分享导入 \(pending.fileName)",
-                detail: "新增 \(added) 条，有效 \(parsed.valid.count)，无效 \(parsed.invalid.count)"
+                detail: "提取 \(parsed.valid.count) 条，成功导入 \(added) 条"
             )
         }
-        lastShareImportSummary = shareFileCount > 0 ? "新增 \(shareAddedTotal) 条" : nil
-        // ⑤ 写回活动档案：分享导入后的 entries 才是最终值，持久化它，
+        guard shareFileCount > 0 else { return }
+        lastShareImportSummary = "提取 \(shareExtractedTotal) 条，成功导入 \(shareAddedTotal) 条"
+        statusMessage = "分享导入：\(lastShareImportSummary!)"
+        // 写回活动档案：分享导入后的 entries 才是最终值，持久化它，
         // 避免下次启动时活动档案的旧 sources 把分享条目覆盖掉。
         if let activeID = activeProfileID,
            let index = profiles.firstIndex(where: { $0.id == activeID }) {
@@ -471,6 +485,7 @@ struct CardView<Content: View>: View {
 
 struct ContentView: View {
     @StateObject private var appState = AppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -488,6 +503,12 @@ struct ContentView: View {
         .task {
             await appState.loadInitialState()
             appState.setupBackgroundTasks()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            // 分享后回到 App：扩展 0.6 秒就关，主 App 只有回到前台时
+            // 再查一次共享容器，才能立即看到分享导入结果和源列表。
+            guard newPhase == .active else { return }
+            Task { await appState.importPendingShareFiles() }
         }
     }
 }

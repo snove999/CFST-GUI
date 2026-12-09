@@ -6,6 +6,7 @@
 
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 // MARK: - 添加方式
@@ -99,6 +100,9 @@ struct SourcesView: View {
             }
         }
         .onChange(of: appState.entries) { _, _ in syncActiveProfileSources() }
+        .onChange(of: appState.lastShareImportSummary) { _, new in
+            if let new { statusMessage = "分享导入：\(new)" }
+        }
         .onChange(of: coloEnabled) { _, _ in applyFilterSettings() }
         .onChange(of: coloMode) { _, _ in applyFilterSettings() }
         .onChange(of: coloText) { _, _ in applyFilterSettings() }
@@ -208,13 +212,7 @@ struct SourcesView: View {
     }
 
     private func parseSummary(_ result: SourceParseResult, added: Int) -> String {
-        var parts = ["有效 \(result.valid.count) 条，已追加 \(added) 条"]
-        if !result.invalid.isEmpty {
-            parts.append("无效 \(result.invalid.count) 条：\(result.invalid.prefix(5).joined(separator: "、"))")
-        }
-        if result.truncated { parts.append("已达候选池上限，部分截断") }
-        if !result.warnings.isEmpty { parts.append(result.warnings.joined(separator: "；")) }
-        return parts.joined(separator: "；")
+        "提取 \(result.valid.count) 条，成功导入 \(added) 条"
     }
 
     // MARK: - 添加源
@@ -274,6 +272,13 @@ struct SourcesView: View {
                     Text("一行一个；支持 IP、ip:port、链接、任意文本，不带端口默认 \(tcpPort)，无效行跳过。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondaryText)
+                    Button("粘贴剪贴板") {
+                        if let text = UIPasteboard.general.string, !text.isEmpty {
+                            manualText = manualText.isEmpty ? text : manualText + "\n" + text
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(AppTheme.accentEnd)
                     Button("添加") { addManualSource() }
                         .buttonStyle(PrimaryGradientButtonStyle(isEnabled: !manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                         .disabled(manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -315,7 +320,7 @@ struct SourcesView: View {
             }
             let result = await SourceParser.parse(text, defaultPort: tcpPort, origin: "file")
             let added = appendEntries(result.valid)
-            statusMessage = "文件 \(url.lastPathComponent)：\(parseSummary(result, added: added))"
+            statusMessage = "文件导入：\(parseSummary(result, added: added))"
         }
     }
 
@@ -325,7 +330,7 @@ struct SourcesView: View {
         CardView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Source Profiles").font(.headline).foregroundStyle(AppTheme.primaryText)
-                Text("已加载 \(appState.profiles.count) 个档案，活动档案：\(appState.profiles.first(where: { $0.id == appState.activeProfileID })?.name ?? "无")；启动分享导入：\(appState.lastShareImportSummary ?? "无")")
+                Text("已加载 \(appState.profiles.count) 个档案，活动档案：\(appState.profiles.first(where: { $0.id == appState.activeProfileID })?.name ?? "无")")
                     .font(.caption).foregroundStyle(AppTheme.secondaryText)
                 TextField("Profile 名称", text: $profileNameDraft)
                     .textFieldStyle(.roundedBorder)

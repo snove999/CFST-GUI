@@ -133,6 +133,23 @@ public enum SourceParser {
         for rawLine in lines {
             if result.truncated { break }
             guard let cleaned = cleanLine(rawLine), !cleaned.isEmpty else { continue }
+            // 每行提取（用户 2026-12-10 03:00）：只从本行里找 IP 和端口，
+            // 不跨行配对。规则：
+            // 1) 本行有 ip:port / [ipv6]:port，直接取全部，忽略本行其他裸 IP
+            //    （如 OTC 第 6 列出口 IP，避免把出口 IP 再配一个端口算成新条目）；
+            // 2) 本行没有 ip:port，取第一个裸 IP，再在本行找端口
+            //    （端口不一定在 IP 后面，如 "1.2.3.4,8443" / "8443,1.2.3.4"），
+            //    找不到就补默认端口（默认 443）；
+            // 3) 本行没有 IP，走原来的域名 / CIDR / URL 逻辑。
+            if let ipEntries = extractLineIPs(cleaned, defaultPort: defaultPort) {
+                for (ip, port) in ipEntries {
+                    result.candidateCount += 1
+                    if let normalized = normalizeIP(ip) {
+                        addEntry(ip: normalized, port: port)
+                    }
+                }
+                continue
+            }
             let (line, linePort, lineWarning) = extractLinePort(cleaned)
             if let lineWarning { result.warnings.append(lineWarning) }
 
@@ -281,6 +298,68 @@ public enum SourceParser {
         }
 
         return (value, nil, nil)
+    }
+
+    /// 每行提取 IP 和端口。有 IP 返回条目，无 IP 返回 nil（调用方走域名/CIDR/URL）。
+    /// 显式 ip:port 优先；无显式端口时取第一个裸 IP + 本行独立端口 token，找不到补默认端口。
+    static func extractLineIPs(_ line: String, defaultPort: Int?) -> [(ip: String, port: Int?)]? {
+        // 1) 显式 ip:port：IPv4:port 与 [IPv6]:port，用正则在整行里找，
+        //    覆盖 CSV、空格、JSON、URL 里的形式。
+        var explicit: [(String, Int?)] = []
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9.])(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?![0-9.])"#) {
+            let range = NSRange(line.startIndex..., in: line)
+            for match in regex.matches(in: line, range: range) {
+                guard let ipRange = Range(match.range(at: 1), in: line),
+                      let portRange = Range(match.range(at: 2), in: line),
+                      let port = parsePort(String(line[portRange])),
+                      ipv4Value(String(line[ipRange])) != nil else { continue }
+                explicit.append((String(line[ipRange]), port))
+            }
+        }
+        if let regex = try? NSRegularExpression(pattern: #"\[([0-9A-Fa-f:]+)\]:(\d{1,5})(?![0-9.])"#) {
+            let range = NSRange(line.startIndex..., in: line)
+            for match in regex.matches(in: line, range: range) {
+                guard let ipRange = Range(match.range(at: 1), in: line),
+                      let portRange = Range(match.range(at: 2), in: line),
+                      let port = parsePort(String(line[portRange])),
+                      isIPv6(String(line[ipRange])) else { continue }
+                explicit.append((String(line[ipRange]).lowercased(), port))
+            }
+        }
+        if !explicit.isEmpty { return explicit }
+
+        // 2) 无显式端口：取第一个裸 IP（IPv4 / IPv6，含 ip#port 形式）。
+        let tokens = line.components(separatedBy: CharacterSet(charactersIn: ",; \t"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var bareIP: String?
+        for token in tokens {
+            var candidate = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if let eq = candidate.lastIndex(of: "=") {
+                candidate = String(candidate[candidate.index(after: eq)...])
+            }
+            if candidate.lowercased().hasPrefix("ip:") {
+                candidate = String(candidate.dropFirst(3))
+            }
+            guard !candidate.contains("/") else { continue }
+            if hasTerminalHashPort(candidate) {
+                let (host, port, _) = extractLinePort(candidate)
+                if normalizeIP(host) != nil, port != nil {
+                    return [(host, port)]
+                }
+            }
+            if let normalized = normalizeIP(candidate) {
+                bareIP = normalized
+                break
+            }
+        }
+        guard let bareIP else { return nil }
+
+        // 3) 本行找端口：独立纯数字 token（逗号/空格/分号/= 分隔）。
+        //    "AS906" 不是纯数字、"151.8ms" 不是纯数字，都不会被误当端口。
+        let port = line.components(separatedBy: CharacterSet(charactersIn: ",; \t="))
+            .compactMap { parsePort($0) }.first
+        return [(bareIP, port ?? defaultPort ?? 443)]
     }
 
     static func parsePort(_ text: String) -> Int? {
