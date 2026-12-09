@@ -77,14 +77,22 @@ public enum SharedContainerService {
         containerURL() != nil
     }
 
-    /// 列出共享容器根目录下的文件（不含子目录递归）。
+    /// 列出共享容器根目录与 Inbox/ 子目录下的文件（不含子目录递归）。
+    /// Share Extension 把收到的文件写进 Inbox/，只列根目录会把 Inbox 文件夹
+    /// 本身当成一个条目，读目录文本失败被丢掉，分享导入永远读不到
+    ///（2026-12-10 实测：扩展已写进 Inbox，主 App 启动导入一直是 0 条）。
     /// 不可用时返回 []。
     public static func listSharedFiles() -> [URL] {
         guard let root = containerURL() else { return [] }
-        let urls = (try? FileManager.default.contentsOfDirectory(
+        let rootFiles = (try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         )) ?? []
-        return urls.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let inbox = root.appendingPathComponent("Inbox", isDirectory: true)
+        let inboxFiles = (try? FileManager.default.contentsOfDirectory(
+            at: inbox, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        let files = (rootFiles + inboxFiles).filter { !$0.hasDirectoryPath }
+        return files.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     /// 读共享容器里指定相对路径的文本。不存在/不可用返回 nil。
@@ -105,19 +113,25 @@ public enum SharedContainerService {
     /// 返回 (文件名, 文本内容) 列表；调用方按内容决定如何导入
     /// （如 IP 列表、配置文件），导入成功后自行调用 consumeSharedFile 删除。
     /// 容器不可用时返回 []。
-    public static func importPendingSharedFiles() -> [(fileName: String, content: String)] {
-        listSharedFiles().compactMap { url in
+    public static func importPendingSharedFiles() -> [(fileName: String, relativePath: String, content: String)] {
+        guard let root = containerURL() else { return [] }
+        return listSharedFiles().compactMap { url in
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-            return (url.lastPathComponent, text)
+            let relativePath = url.path.hasPrefix(root.path + "/")
+                ? String(url.path.dropFirst(root.path.count + 1))
+                : url.lastPathComponent
+            return (url.lastPathComponent, relativePath, text)
         }
     }
 
     /// 导入后删除共享容器里的文件（消费掉，避免重复导入）。
+    /// relativePath 为 importPendingSharedFiles 返回的容器内相对路径
+    ///（根目录文件是文件名，Inbox 文件是 "Inbox/文件名"）。
     /// 失败返回 false。
     @discardableResult
-    public static func consumeSharedFile(fileName: String) -> Bool {
+    public static func consumeSharedFile(relativePath: String) -> Bool {
         guard let root = containerURL() else { return false }
-        let url = root.appendingPathComponent(fileName)
+        let url = root.appendingPathComponent(relativePath)
         do {
             try FileManager.default.removeItem(at: url)
             return true

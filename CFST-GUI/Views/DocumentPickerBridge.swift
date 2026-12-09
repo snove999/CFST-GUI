@@ -19,7 +19,10 @@ struct DocumentPickerBridge: UIViewControllerRepresentable {
     var onCancel: () -> Void = {}
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedContentTypes)
+        // 拷贝模式（asCopy: true）：系统先把选中的文件拷进 App 沙盒再回调本地 URL。
+        // 自签名下打开模式点文件没反应（delegate 不触发）；FileImportFix 的做法
+        // 也是把这个初始化强制成拷贝模式，这里直接在调用处传 true，不用 dylib。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedContentTypes, asCopy: true)
         picker.allowsMultipleSelection = allowsMultipleSelection
         picker.delegate = context.coordinator
         return picker

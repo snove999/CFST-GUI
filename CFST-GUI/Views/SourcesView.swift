@@ -24,8 +24,7 @@ struct SourcesView: View {
     // 添加源
     @State private var addKind: SourceKind = .url
     @State private var urlText: String = ""
-    @State private var manualIP: String = ""
-    @State private var manualPort: String = ""
+    @State private var manualText: String = ""
     @State private var showDocumentPicker: Bool = false
     @State private var pickedFileName: String? = nil
 
@@ -252,16 +251,32 @@ struct SourcesView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondaryText)
                 case .manual:
-                    TextField("IP（IPv4 / IPv6）", text: $manualIP)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textFieldStyle(.roundedBorder)
-                    TextField("端口（可选，默认 \(tcpPort)）", text: $manualPort)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $manualText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(AppTheme.primaryText)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 120)
+                        if manualText.isEmpty {
+                            Text("一行一个，粘贴任意内容，只提取 IP 和端口")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondaryText)
+                                .padding(.top, 8)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .background(Color.black.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.cardBorder, lineWidth: 1))
+                    Text("一行一个；支持 IP、ip:port、链接、任意文本，不带端口默认 \(tcpPort)，无效行跳过。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryText)
                     Button("添加") { addManualSource() }
-                        .buttonStyle(PrimaryGradientButtonStyle(isEnabled: !manualIP.isEmpty))
-                        .disabled(manualIP.isEmpty)
+                        .buttonStyle(PrimaryGradientButtonStyle(isEnabled: !manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -279,15 +294,13 @@ struct SourcesView: View {
     }
 
     private func addManualSource() {
-        let ip = manualIP.trimmingCharacters(in: .whitespaces)
-        let port = manualPort.trimmingCharacters(in: .whitespaces)
-        guard !ip.isEmpty else { return }
-        let line = port.isEmpty ? ip : "\(ip):\(port)"
+        let text = manualText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         Task {
-            let result = await SourceParser.parse(line, defaultPort: tcpPort, origin: "manual")
+            let result = await SourceParser.parse(text, defaultPort: tcpPort, origin: "manual")
             let added = appendEntries(result.valid)
             statusMessage = parseSummary(result, added: added)
-            if added > 0 { manualIP = ""; manualPort = "" }
+            if added > 0 { manualText = "" }
         }
     }
 

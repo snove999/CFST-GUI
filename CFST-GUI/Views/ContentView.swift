@@ -294,7 +294,7 @@ final class AppState: ObservableObject {
                 added += 1
             }
             shareAddedTotal += added
-            SharedContainerService.consumeSharedFile(fileName: pending.fileName)
+            SharedContainerService.consumeSharedFile(relativePath: pending.relativePath)
             appendActivity(
                 title: "分享导入 \(pending.fileName)",
                 detail: "新增 \(added) 条，有效 \(parsed.valid.count)，无效 \(parsed.invalid.count)"
