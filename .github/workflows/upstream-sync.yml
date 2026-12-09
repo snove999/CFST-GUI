@@ -1,0 +1,79 @@
+# 上游同步监控：每天检查两个上游有无新提交，有则开 issue 列出改动，
+# 并把水位写回 .github/upstream-state.json。
+#
+# 本 App 是独立 Swift 重写，上游改动（Go 内核 / Vue 前端 / CFIP README）
+# 无法自动适配进 Swift 代码，issue 只是提醒 + 改动清单，适配合入需人工处理。
+# 不触发构建，不改业务代码。
+
+name: upstream-sync
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # 每天 10:00 CST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查上游更新
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STATE=.github/upstream-state.json
+
+          check_repo() {
+            local repo="$1"   # owner/repo
+            local key="$2"    # state 文件里的键
+            local head old
+            head=$(git ls-remote "https://github.com/${repo}.git" HEAD | awk '{print $1}')
+            old=$(jq -r --arg k "$key" '.[$k] // empty' "$STATE")
+            if [ -z "$old" ]; then
+              echo "$repo: 无水位，记为 $head，不开 issue"
+              jq --arg k "$key" --arg v "$head" '.[$k] = $v' "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+              return 0
+            fi
+            if [ "$old" = "$head" ]; then
+              echo "$repo: 无更新 ($head)"
+              return 0
+            fi
+            echo "$repo: $old -> $head"
+            local body_file
+            body_file=$(mktemp)
+            {
+              echo "上游 \`$repo\` 有新提交：\`$old\` → \`$head\`"
+              echo ""
+              echo "比较链接：https://github.com/$repo/compare/$old...$head"
+              echo ""
+              echo "## 新提交"
+              echo ""
+              gh api "repos/$repo/compare/$old...$head" --jq '.commits[] | "- \(.sha[0:7]) \(.commit.message | split("\n")[0]) (\(.commit.author.name))"'
+              echo ""
+              echo "## 改动文件"
+              echo ""
+              gh api "repos/$repo/compare/$old...$head" --jq '.files[] | "- \(.filename)"'
+              echo ""
+              echo "本 App 是独立 Swift 重写，上游改动不会自动合入代码。请按上面清单评估是否需要适配。"
+            } > "$body_file"
+            local count
+            count=$(gh api "repos/$repo/compare/$old...$head" --jq '.commits | length')
+            gh issue create --title "[上游同步] $repo 有新提交（$count 个）" --body-file "$body_file"
+            jq --arg k "$key" --arg v "$head" '.[$k] = $v' "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+          }
+
+          check_repo "axuitomo/CFST-GUI" "cfst-gui"
+          check_repo "xinerqu/CFIP" "cfip"
+
+          if ! git diff --quiet -- "$STATE"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add "$STATE"
+            git commit -m "chore: 更新上游同步水位"
+            git push
+          fi

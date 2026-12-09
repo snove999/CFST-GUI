@@ -1,0 +1,73 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pin Xcode 26.6
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version | tee BUILD_LOG.txt
+          if ! xcodebuild -version | grep -q "Xcode 26.6"; then
+            echo "需要 Xcode 26.6，当前：$(xcodebuild -version | head -1)"
+            exit 1
+          fi
+
+      - name: Build (iOS Simulator, Release)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project CFST-GUI.xcodeproj \
+            -target CFST-GUI \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$GITHUB_WORKSPACE/Build" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee -a BUILD_LOG.txt
+
+      - name: Build (device arm64, Release)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project CFST-GUI.xcodeproj \
+            -target CFST-GUI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/Build" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee -a BUILD_LOG.txt
+          APP_PATH="Build/Build/Products/Release-iphoneos/CFST-GUI.app"
+          test -d "$APP_PATH" || { echo "未找到产物：$APP_PATH"; ls -R Build/Build/Products || true; exit 1; }
+          echo "产物：$APP_PATH" | tee -a BUILD_LOG.txt
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="Build/Build/Products/Release-iphoneos/CFST-GUI.app"
+          rm -rf Payload CFST-GUI.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r CFST-GUI.ipa Payload
+          shasum -a 256 CFST-GUI.ipa > CFST-GUI.ipa.sha256
+          cat CFST-GUI.ipa.sha256 | tee -a BUILD_LOG.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CFST-GUI-iOS-unsigned
+          path: |
+            CFST-GUI.ipa
+            CFST-GUI.ipa.sha256
+            BUILD_LOG.txt
+          retention-days: 30
