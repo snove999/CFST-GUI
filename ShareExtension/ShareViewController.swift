@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 /// Share Extension：接收其它 App 分享来的 IP 清单文件 / 文本，
 /// 写入 App Group 共享容器，供主 App 读取。
 ///
-/// 配置组 group.com.ios.cfst-gui 是首选组，不是唯一组：解析时先读
+/// 配置组 group.06889f83758db2d2.1 是首选组，不是唯一组：解析时先读
 /// Bundle.main 里 embedded.mobileprovision 的
 /// Entitlements.com.apple.security.application-groups，候选组 = provision 组
 /// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它。
@@ -26,7 +26,7 @@ private final class ShareImportCounts: @unchecked Sendable {
 
 final class ShareViewController: UIViewController {
 
-    private let appGroupID = "group.com.ios.cfst-gui"
+    private let appGroupID = "group.06889f83758db2d2.1"
     private let inboxFolder = "Inbox"
 
     private let statusLabel: UILabel = {

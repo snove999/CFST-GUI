@@ -2,7 +2,7 @@
 // App Group 共享容器：主 App 与 Share Extension 共享容器。
 // Share Extension 把收到的文件/文本写入共享容器，主 App 启动时检查并导入。
 //
-// 配置组 group.com.ios.cfst-gui 是首选组，不是唯一组：解析时先读
+// 配置组 group.06889f83758db2d2.1 是首选组，不是唯一组：解析时先读
 // Bundle.main 里 embedded.mobileprovision 的
 // Entitlements.com.apple.security.application-groups，候选组 = provision 组
 // + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它，
@@ -27,7 +27,7 @@ public enum SharedContainerError: Error, LocalizedError {
 public enum SharedContainerService {
 
     /// 配置组（首选组）。解析出的 provision 组优先于它，但它始终在候选里。
-    public static let groupIdentifier = "group.com.ios.cfst-gui"
+    public static let groupIdentifier = "group.06889f83758db2d2.1"
 
     /// 最近一次解析失败的原因；解析成功时清掉。供界面/诊断读。
     nonisolated(unsafe) public static var lastResolutionError: String?
