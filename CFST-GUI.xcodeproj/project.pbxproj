@@ -1,0 +1,456 @@
+// !$*UTF8*$!
+// CFST-GUI.xcodeproj/project.pbxproj
+// 手写工程文件。工具链：Xcode 26.6 / SDK 26.5 / Swift 6.3，
+// Swift Language Mode 6（Xcode 26 规范下语言版本写 SWIFT_VERSION = 6.0）。
+// 未签名打包：工程内 CODE_SIGN_STYLE = Manual、CODE_SIGN_IDENTITY = ""，
+// 由 workflow 传 CODE_SIGNING_ALLOWED=NO 完成未签名构建。
+// 注意：EdgetunnelService.swift 不在引用清单中（2026-12-09 范围变更：
+// CFIP 回写 edgetunnel 不做，该文件不存在也不引用）。
+// 注意：DNSService.swift / DNSView.swift 不在引用清单中（2026-12-09 范围变更 2：
+// DNS 功能整体砍掉，无 DNS Tab/读取/自测）。
+// 注意：占位 AppIcon 已删（2026-12-09 用户决定）；真实图标已补
+// （2026-12-09：Assets.xcassets/AppIcon.appiconset，13 档 PNG 由 1600 母版
+// 生成，ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon）。
+// 接线阶段（2026-12-09）新增：CloudflareIPLibrary.swift、SourceProfileStore.swift、
+// TelegramService.swift、Resources/cloudflare-ips-v4.txt、-v6.txt。
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		BF0000000000000000000001 /* CFSTGUIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000001 /* CFSTGUIApp.swift */; };
+		BF0000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000002 /* ContentView.swift */; };
+		BF0000000000000000000003 /* Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000003 /* Config.swift */; };
+		BF0000000000000000000004 /* ProbeRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000004 /* ProbeRow.swift */; };
+		BF0000000000000000000005 /* SourceParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000005 /* SourceParser.swift */; };
+		BF0000000000000000000006 /* LatencyProber.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000006 /* LatencyProber.swift */; };
+		BF0000000000000000000007 /* DownloadProber.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000007 /* DownloadProber.swift */; };
+		BF0000000000000000000008 /* ProbeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000008 /* ProbeEngine.swift */; };
+		BF0000000000000000000009 /* ConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000009 /* ConfigStore.swift */; };
+		BF0000000000000000000010 /* HistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000010 /* HistoryStore.swift */; };
+		BF0000000000000000000011 /* CSVExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000011 /* CSVExporter.swift */; };
+		BF0000000000000000000013 /* DoHService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000013 /* DoHService.swift */; };
+		BF0000000000000000000014 /* SchedulerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000014 /* SchedulerService.swift */; };
+		BF0000000000000000000015 /* WebDAVService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000015 /* WebDAVService.swift */; };
+		BF0000000000000000000016 /* GitHubExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000016 /* GitHubExportService.swift */; };
+		BF0000000000000000000017 /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000017 /* KeychainService.swift */; };
+		BF0000000000000000000018 /* ColoDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000018 /* ColoDictionary.swift */; };
+		BF0000000000000000000019 /* SharedContainerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000019 /* SharedContainerService.swift */; };
+		BF0000000000000000000020 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000020 /* DashboardView.swift */; };
+		BF0000000000000000000021 /* ResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000021 /* ResultsView.swift */; };
+		BF0000000000000000000022 /* SourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000022 /* SourcesView.swift */; };
+		BF0000000000000000000023 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000023 /* SettingsView.swift */; };
+		BF0000000000000000000025 /* DocumentPickerBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000025 /* DocumentPickerBridge.swift */; };
+		BF0000000000000000000027 /* worker_endpoint.js in Resources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000029 /* worker_endpoint.js */; };
+		BF0000000000000000000030 /* CloudflareIPLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000035 /* CloudflareIPLibrary.swift */; };
+		BF0000000000000000000031 /* SourceProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000036 /* SourceProfileStore.swift */; };
+		BF0000000000000000000032 /* TelegramService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000037 /* TelegramService.swift */; };
+		BF0000000000000000000040 /* CanaryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000040 /* CanaryService.swift */; };
+		BF0000000000000000000033 /* cloudflare-ips-v4.txt in Resources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000038 /* cloudflare-ips-v4.txt */; };
+		BF0000000000000000000034 /* cloudflare-ips-v6.txt in Resources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000039 /* cloudflare-ips-v6.txt */; };
+		BF0000000000000000000041 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000041 /* Assets.xcassets */; };
+		BF0000000000000000000028 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000030 /* ShareViewController.swift */; };
+		BF0000000000000000000029 /* ShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000034 /* ShareExtension.appex */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CP0000000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = PJ0000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = TG0000000000000000000002; remoteInfo = ShareExtension; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CB0000000000000000000001 /* Embed App Extensions */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (
+			BF0000000000000000000029 /* ShareExtension.appex in Embed App Extensions */,
+		); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		FR0000000000000000000001 /* CFSTGUIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CFSTGUIApp.swift; sourceTree = "<group>"; };
+		FR0000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		FR0000000000000000000003 /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
+		FR0000000000000000000004 /* ProbeRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProbeRow.swift; sourceTree = "<group>"; };
+		FR0000000000000000000005 /* SourceParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceParser.swift; sourceTree = "<group>"; };
+		FR0000000000000000000006 /* LatencyProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatencyProber.swift; sourceTree = "<group>"; };
+		FR0000000000000000000007 /* DownloadProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadProber.swift; sourceTree = "<group>"; };
+		FR0000000000000000000008 /* ProbeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProbeEngine.swift; sourceTree = "<group>"; };
+		FR0000000000000000000009 /* ConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigStore.swift; sourceTree = "<group>"; };
+		FR0000000000000000000010 /* HistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryStore.swift; sourceTree = "<group>"; };
+		FR0000000000000000000011 /* CSVExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSVExporter.swift; sourceTree = "<group>"; };
+		FR0000000000000000000013 /* DoHService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoHService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000014 /* SchedulerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulerService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000015 /* WebDAVService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000016 /* GitHubExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubExportService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000017 /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000018 /* ColoDictionary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColoDictionary.swift; sourceTree = "<group>"; };
+		FR0000000000000000000019 /* SharedContainerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedContainerService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000020 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		FR0000000000000000000021 /* ResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultsView.swift; sourceTree = "<group>"; };
+		FR0000000000000000000022 /* SourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesView.swift; sourceTree = "<group>"; };
+		FR0000000000000000000023 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		FR0000000000000000000025 /* DocumentPickerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentPickerBridge.swift; sourceTree = "<group>"; };
+		FR0000000000000000000026 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FR0000000000000000000027 /* CFST-GUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "CFST-GUI.entitlements"; sourceTree = "<group>"; };
+		FR0000000000000000000029 /* worker_endpoint.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = worker_endpoint.js; sourceTree = "<group>"; };
+		FR0000000000000000000030 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		FR0000000000000000000035 /* CloudflareIPLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudflareIPLibrary.swift; sourceTree = "<group>"; };
+		FR0000000000000000000036 /* SourceProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceProfileStore.swift; sourceTree = "<group>"; };
+		FR0000000000000000000037 /* TelegramService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000040 /* CanaryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanaryService.swift; sourceTree = "<group>"; };
+		FR0000000000000000000041 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FR0000000000000000000038 /* cloudflare-ips-v4.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "cloudflare-ips-v4.txt"; sourceTree = "<group>"; };
+		FR0000000000000000000039 /* cloudflare-ips-v6.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "cloudflare-ips-v6.txt"; sourceTree = "<group>"; };
+		FR0000000000000000000031 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FR0000000000000000000032 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		FR0000000000000000000033 /* CFST-GUI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "CFST-GUI.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		FR0000000000000000000034 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FB0000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+		); runOnlyForDeploymentPostprocessing = 0; };
+		FB0000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+		); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		GR0000000000000000000001 = {isa = PBXGroup; children = (
+			GR0000000000000000000002 /* CFST-GUI */,
+			GR0000000000000000000009 /* ShareExtension */,
+			GR0000000000000000000010 /* Products */,
+			GR0000000000000000000011 /* Frameworks */,
+		); sourceTree = "<group>"; };
+		GR0000000000000000000002 /* CFST-GUI */ = {isa = PBXGroup; children = (
+			GR0000000000000000000003 /* App */,
+			GR0000000000000000000004 /* Models */,
+			GR0000000000000000000005 /* Engine */,
+			GR0000000000000000000006 /* Services */,
+			GR0000000000000000000007 /* Views */,
+			GR0000000000000000000008 /* Resources */,
+			FR0000000000000000000041 /* Assets.xcassets */,
+			FR0000000000000000000027 /* CFST-GUI.entitlements */,
+		); path = "CFST-GUI"; sourceTree = "<group>"; };
+		GR0000000000000000000003 /* App */ = {isa = PBXGroup; children = (
+			FR0000000000000000000001 /* CFSTGUIApp.swift */,
+			FR0000000000000000000026 /* Info.plist */,
+		); path = App; sourceTree = "<group>"; };
+		GR0000000000000000000004 /* Models */ = {isa = PBXGroup; children = (
+			FR0000000000000000000003 /* Config.swift */,
+			FR0000000000000000000004 /* ProbeRow.swift */,
+		); path = Models; sourceTree = "<group>"; };
+		GR0000000000000000000005 /* Engine */ = {isa = PBXGroup; children = (
+			FR0000000000000000000005 /* SourceParser.swift */,
+			FR0000000000000000000006 /* LatencyProber.swift */,
+			FR0000000000000000000007 /* DownloadProber.swift */,
+			FR0000000000000000000008 /* ProbeEngine.swift */,
+		); path = Engine; sourceTree = "<group>"; };
+		GR0000000000000000000006 /* Services */ = {isa = PBXGroup; children = (
+			FR0000000000000000000009 /* ConfigStore.swift */,
+			FR0000000000000000000010 /* HistoryStore.swift */,
+			FR0000000000000000000011 /* CSVExporter.swift */,
+			FR0000000000000000000013 /* DoHService.swift */,
+			FR0000000000000000000014 /* SchedulerService.swift */,
+			FR0000000000000000000015 /* WebDAVService.swift */,
+			FR0000000000000000000016 /* GitHubExportService.swift */,
+			FR0000000000000000000017 /* KeychainService.swift */,
+			FR0000000000000000000018 /* ColoDictionary.swift */,
+			FR0000000000000000000019 /* SharedContainerService.swift */,
+			FR0000000000000000000035 /* CloudflareIPLibrary.swift */,
+			FR0000000000000000000036 /* SourceProfileStore.swift */,
+			FR0000000000000000000037 /* TelegramService.swift */,
+			FR0000000000000000000040 /* CanaryService.swift */,
+		); path = Services; sourceTree = "<group>"; };
+		GR0000000000000000000007 /* Views */ = {isa = PBXGroup; children = (
+			FR0000000000000000000002 /* ContentView.swift */,
+			FR0000000000000000000020 /* DashboardView.swift */,
+			FR0000000000000000000021 /* ResultsView.swift */,
+			FR0000000000000000000022 /* SourcesView.swift */,
+			FR0000000000000000000023 /* SettingsView.swift */,
+			FR0000000000000000000025 /* DocumentPickerBridge.swift */,
+		); path = Views; sourceTree = "<group>"; };
+		GR0000000000000000000008 /* Resources */ = {isa = PBXGroup; children = (
+			FR0000000000000000000029 /* worker_endpoint.js */,
+			FR0000000000000000000038 /* cloudflare-ips-v4.txt */,
+			FR0000000000000000000039 /* cloudflare-ips-v6.txt */,
+		); path = Resources; sourceTree = "<group>"; };
+		GR0000000000000000000009 /* ShareExtension */ = {isa = PBXGroup; children = (
+			FR0000000000000000000030 /* ShareViewController.swift */,
+			FR0000000000000000000031 /* Info.plist */,
+			FR0000000000000000000032 /* ShareExtension.entitlements */,
+		); path = ShareExtension; sourceTree = "<group>"; };
+		GR0000000000000000000010 /* Products */ = {isa = PBXGroup; children = (
+			FR0000000000000000000033 /* CFST-GUI.app */,
+			FR0000000000000000000034 /* ShareExtension.appex */,
+		); name = Products; sourceTree = "<group>"; };
+		GR0000000000000000000011 /* Frameworks */ = {isa = PBXGroup; children = (
+		); name = Frameworks; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		TG0000000000000000000001 /* CFST-GUI */ = {isa = PBXNativeTarget; buildConfigurationList = XL0000000000000000000002 /* Build configuration list for PBXNativeTarget "CFST-GUI" */; buildPhases = (
+			SB0000000000000000000001 /* Sources */,
+			FB0000000000000000000001 /* Frameworks */,
+			RB0000000000000000000001 /* Resources */,
+			CB0000000000000000000001 /* Embed App Extensions */,
+		); buildRules = (
+		); dependencies = (
+			TD0000000000000000000001 /* PBXTargetDependency */,
+		); name = "CFST-GUI"; packageProductDependencies = (
+		); productName = "CFST-GUI"; productReference = FR0000000000000000000033 /* CFST-GUI.app */; productType = "com.apple.product-type.application"; };
+		TG0000000000000000000002 /* ShareExtension */ = {isa = PBXNativeTarget; buildConfigurationList = XL0000000000000000000003 /* Build configuration list for PBXNativeTarget "ShareExtension" */; buildPhases = (
+			SB0000000000000000000002 /* Sources */,
+			FB0000000000000000000002 /* Frameworks */,
+			RB0000000000000000000002 /* Resources */,
+		); buildRules = (
+		); dependencies = (
+		); name = ShareExtension; packageProductDependencies = (
+		); productName = ShareExtension; productReference = FR0000000000000000000034 /* ShareExtension.appex */; productType = "com.apple.product-type.app-extension"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		PJ0000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {
+			BuildIndependentTargetsInParallel = 1;
+			LastSwiftUpdateCheck = 2600;
+			LastUpgradeCheck = 2600;
+			TargetAttributes = {
+				TG0000000000000000000001 = {
+					CreatedOnToolsVersion = 26.6;
+				};
+				TG0000000000000000000002 = {
+					CreatedOnToolsVersion = 26.6;
+				};
+			};
+		}; buildConfigurationList = XL0000000000000000000001 /* Build configuration list for PBXProject "CFST-GUI" */; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (
+			en,
+			Base,
+		); mainGroup = GR0000000000000000000001; productRefGroup = GR0000000000000000000010 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (
+			TG0000000000000000000001 /* CFST-GUI */,
+			TG0000000000000000000002 /* ShareExtension */,
+		); };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		RB0000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+			BF0000000000000000000027 /* worker_endpoint.js in Resources */,
+			BF0000000000000000000033 /* cloudflare-ips-v4.txt in Resources */,
+			BF0000000000000000000034 /* cloudflare-ips-v6.txt in Resources */,
+			BF0000000000000000000041 /* Assets.xcassets in Resources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+		RB0000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+		); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		SB0000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			BF0000000000000000000001 /* CFSTGUIApp.swift in Sources */,
+			BF0000000000000000000002 /* ContentView.swift in Sources */,
+			BF0000000000000000000003 /* Config.swift in Sources */,
+			BF0000000000000000000004 /* ProbeRow.swift in Sources */,
+			BF0000000000000000000005 /* SourceParser.swift in Sources */,
+			BF0000000000000000000006 /* LatencyProber.swift in Sources */,
+			BF0000000000000000000007 /* DownloadProber.swift in Sources */,
+			BF0000000000000000000008 /* ProbeEngine.swift in Sources */,
+			BF0000000000000000000009 /* ConfigStore.swift in Sources */,
+			BF0000000000000000000010 /* HistoryStore.swift in Sources */,
+			BF0000000000000000000011 /* CSVExporter.swift in Sources */,
+			BF0000000000000000000013 /* DoHService.swift in Sources */,
+			BF0000000000000000000014 /* SchedulerService.swift in Sources */,
+			BF0000000000000000000015 /* WebDAVService.swift in Sources */,
+			BF0000000000000000000016 /* GitHubExportService.swift in Sources */,
+			BF0000000000000000000017 /* KeychainService.swift in Sources */,
+			BF0000000000000000000018 /* ColoDictionary.swift in Sources */,
+			BF0000000000000000000019 /* SharedContainerService.swift in Sources */,
+			BF0000000000000000000020 /* DashboardView.swift in Sources */,
+			BF0000000000000000000021 /* ResultsView.swift in Sources */,
+			BF0000000000000000000022 /* SourcesView.swift in Sources */,
+			BF0000000000000000000023 /* SettingsView.swift in Sources */,
+			BF0000000000000000000025 /* DocumentPickerBridge.swift in Sources */,
+			BF0000000000000000000030 /* CloudflareIPLibrary.swift in Sources */,
+			BF0000000000000000000031 /* SourceProfileStore.swift in Sources */,
+			BF0000000000000000000032 /* TelegramService.swift in Sources */,
+			BF0000000000000000000040 /* CanaryService.swift in Sources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+		SB0000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			BF0000000000000000000028 /* ShareViewController.swift in Sources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		TD0000000000000000000001 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = TG0000000000000000000002 /* ShareExtension */; targetProxy = CP0000000000000000000001 /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		XC0000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			ALWAYS_SEARCH_USER_PATHS = NO;
+			CLANG_ANALYZER_NONNULL = YES;
+			CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+			CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			CLANG_ENABLE_OBJC_WEAK = YES;
+			CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+			CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+			CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+			COPY_PHASE_STRIP = NO;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = dwarf;
+			ENABLE_STRICT_OBJC_MSGSEND = YES;
+			ENABLE_TESTABILITY = YES;
+			GCC_C_LANGUAGE_STANDARD = gnu17;
+			GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+			GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			LOCALIZATION_PREFS_STRING = en;
+			MARKETING_VERSION = 1.0.0;
+			MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+			MTL_FAST_MATH = YES;
+			ONLY_ACTIVE_ARCH = YES;
+			SDKROOT = iphoneos;
+			SWIFT_COMPILATION_MODE = singlefile;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			SWIFT_VERSION = 6.0;
+		}; name = Debug; };
+		XC0000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			ALWAYS_SEARCH_USER_PATHS = NO;
+			CLANG_ANALYZER_NONNULL = YES;
+			CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+			CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			CLANG_ENABLE_OBJC_WEAK = YES;
+			CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+			CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+			CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+			COPY_PHASE_STRIP = YES;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			ENABLE_STRICT_OBJC_MSGSEND = YES;
+			GCC_C_LANGUAGE_STANDARD = gnu17;
+			GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+			GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			LOCALIZATION_PREFS_STRING = en;
+			MARKETING_VERSION = 1.0.0;
+			MTL_ENABLE_DEBUG_INFO = NO;
+			MTL_FAST_MATH = YES;
+			ONLY_ACTIVE_ARCH = NO;
+			SDKROOT = iphoneos;
+			SWIFT_COMPILATION_MODE = wholemodule;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			SWIFT_VERSION = 6.0;
+		}; name = Release; };
+		XC0000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGN_ENTITLEMENTS = "CFST-GUI/CFST-GUI.entitlements";
+			CODE_SIGN_IDENTITY = "";
+			CODE_SIGN_STYLE = Manual;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = dwarf;
+			ENABLE_PREVIEWS = YES;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = "CFST-GUI/App/Info.plist";
+			INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			MARKETING_VERSION = 1.0.0;
+			PRODUCT_BUNDLE_IDENTIFIER = com.ios.cfst-gui;
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+			PRODUCT_NAME = "CFST-GUI";
+			SDKROOT = iphoneos;
+			SKIP_INSTALL = NO;
+			SWIFT_COMPILATION_MODE = singlefile;
+			SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			SWIFT_VERSION = 6.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Debug; };
+		XC0000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGN_ENTITLEMENTS = "CFST-GUI/CFST-GUI.entitlements";
+			CODE_SIGN_IDENTITY = "";
+			CODE_SIGN_STYLE = Manual;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = "CFST-GUI/App/Info.plist";
+			INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			MARKETING_VERSION = 1.0.0;
+			PRODUCT_BUNDLE_IDENTIFIER = com.ios.cfst-gui;
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+			PRODUCT_NAME = "CFST-GUI";
+			SDKROOT = iphoneos;
+			SKIP_INSTALL = NO;
+			SWIFT_COMPILATION_MODE = wholemodule;
+			SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			SWIFT_VERSION = 6.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Release; };
+		XC0000000000000000000005 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			APPLICATION_EXTENSION_API_ONLY = YES;
+			CODE_SIGN_ENTITLEMENTS = "ShareExtension/ShareExtension.entitlements";
+			CODE_SIGN_IDENTITY = "";
+			CODE_SIGN_STYLE = Manual;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = dwarf;
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = "ShareExtension/Info.plist";
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			LD_RUNPATH_SEARCH_PATHS = (
+				"$(inherited)",
+				"@executable_path/Frameworks",
+				"@executable_path/../../Frameworks",
+			);
+			MARKETING_VERSION = 1.0.0;
+			PRODUCT_BUNDLE_IDENTIFIER = "com.ios.cfst-gui.ShareExtension";
+			PRODUCT_NAME = ShareExtension;
+			SDKROOT = iphoneos;
+			SKIP_INSTALL = YES;
+			SWIFT_COMPILATION_MODE = singlefile;
+			SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			SWIFT_VERSION = 6.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Debug; };
+		XC0000000000000000000006 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			APPLICATION_EXTENSION_API_ONLY = YES;
+			CODE_SIGN_ENTITLEMENTS = "ShareExtension/ShareExtension.entitlements";
+			CODE_SIGN_IDENTITY = "";
+			CODE_SIGN_STYLE = Manual;
+			CURRENT_PROJECT_VERSION = 1;
+			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			GENERATE_INFOPLIST_FILE = NO;
+			INFOPLIST_FILE = "ShareExtension/Info.plist";
+			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+			LD_RUNPATH_SEARCH_PATHS = (
+				"$(inherited)",
+				"@executable_path/Frameworks",
+				"@executable_path/../../Frameworks",
+			);
+			MARKETING_VERSION = 1.0.0;
+			PRODUCT_BUNDLE_IDENTIFIER = "com.ios.cfst-gui.ShareExtension";
+			PRODUCT_NAME = ShareExtension;
+			SDKROOT = iphoneos;
+			SKIP_INSTALL = YES;
+			SWIFT_COMPILATION_MODE = wholemodule;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			SWIFT_VERSION = 6.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		XL0000000000000000000001 /* Build configuration list for PBXProject "CFST-GUI" */ = {isa = XCConfigurationList; buildConfigurations = (
+			XC0000000000000000000001 /* Debug */,
+			XC0000000000000000000002 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		XL0000000000000000000002 /* Build configuration list for PBXNativeTarget "CFST-GUI" */ = {isa = XCConfigurationList; buildConfigurations = (
+			XC0000000000000000000003 /* Debug */,
+			XC0000000000000000000004 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		XL0000000000000000000003 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {isa = XCConfigurationList; buildConfigurations = (
+			XC0000000000000000000005 /* Debug */,
+			XC0000000000000000000006 /* Release */,
+		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = PJ0000000000000000000001 /* Project object */;
+}
