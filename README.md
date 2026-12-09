@@ -9,7 +9,7 @@ Cloudflare 优选 IP 测速工具的原生 SwiftUI iOS 应用：导入候选 IP 
 ## 功能
 
 - 导入 IP 清单：文件导入（UIDocumentPickerViewController）、
-  其它 App 分享导入（Share Extension，经 App Group `group.06889f83758db2d2.1`）。
+  其它 App 分享导入（Share Extension，经 App Group，运行时自动选签名里可用的组）。
 - 探测流程：1034/域名先过滤 → 延迟（w204 热连接默认，TCP/TLS/TTFB 可选）→ 多流下载取中位数 → 过滤排序。
 - 测速结果只本地保存 / 导出 CSV，**不回写**任何远端服务。
 - 历史记录本地保存 30 天；支持 WebDAV / GitHub 导出结果 CSV。
@@ -81,7 +81,7 @@ iOS 18.0+，Bundle ID `com.ios.cfst-gui`，应用名 CFST-GUI，版本 1.0.0。
 
 ## 已知限制
 
-- 未签名安装时 App Group（`group.06889f83758db2d2.1`）可能不生效，
+- 未签名安装时 App Group 可能不生效，
   Share Extension 分享导入、主 App 与扩展之间的共享容器随之不可用。
 - iOS 后台受限：金丝雀巡检依赖 BGAppRefreshTask，由系统择机执行、
   不保证准时，单次执行时间有限（约 30 秒量级），超时会被系统中断。

@@ -2,11 +2,11 @@
 // App Group 共享容器：主 App 与 Share Extension 共享容器。
 // Share Extension 把收到的文件/文本写入共享容器，主 App 启动时检查并导入。
 //
-// 配置组 group.06889f83758db2d2.1 是首选组，不是唯一组：解析时先读
-// Bundle.main 里 embedded.mobileprovision 的
-// Entitlements.com.apple.security.application-groups，候选组 = provision 组
-// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它，
-// 否则选不出。这样重签名后组名变了也能跟签名走。
+// 证书无关：不依赖写死的组名。解析时读 Bundle.main 里
+// embedded.mobileprovision 的 Entitlements.com.apple.security.application-groups，
+// 候选组 = provision 组 + entitlements 文件里声明的配置组；排好序后取第一个
+// 可访问的组。主 App 与 Share Extension 用同一条规则，两边落在同一个组上，
+// 换证书（组名变了）不用改代码。
 //
 // 注意：App Group 需要 App ID 开通 group 能力并签名；未签名
 // （unsigned IPA / 本地自签调试）下 containerURL 可能返回 nil，
@@ -26,7 +26,8 @@ public enum SharedContainerError: Error, LocalizedError {
 
 public enum SharedContainerService {
 
-    /// 配置组（首选组）。解析出的 provision 组优先于它，但它始终在候选里。
+    /// entitlements 文件里声明的组；只是候选之一，不再优先。
+    /// 运行时选中的组由 resolveContainer 按排序后的第一个可访问组决定。
     public static let groupIdentifier = "group.06889f83758db2d2.1"
 
     /// 最近一次解析失败的原因；解析成功时清掉。供界面/诊断读。
@@ -45,8 +46,9 @@ public enum SharedContainerService {
         return entitlements["com.apple.security.application-groups"] as? [String] ?? []
     }
 
-    /// 解析并选中一个可访问的共享容器：候选组 = provision 组 + 配置组；
-    /// 优先用配置组，否则仅当恰有一个可访问组时用它；选不出时抛错。
+    /// 解析并选中一个可访问的共享容器：候选组 = provision 组 + 配置组，
+    /// 排好序后取第一个可访问的组（配置组只是候选之一，不优先）。
+    /// 主 App 与 Share Extension 用同一条规则，两边落在同一个组上。
     /// 本函数是唯一调用 containerURL(forSecurityApplicationGroupIdentifier:)
     /// 的地方。
     public static func resolveContainer() throws -> (group: String, url: URL) {
@@ -54,14 +56,11 @@ public enum SharedContainerService {
         if !candidates.contains(groupIdentifier) {
             candidates.append(groupIdentifier)
         }
-        let accessible = candidates.compactMap { group -> (String, URL)? in
-            guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-            return (group, url)
-        }
-        if let selected = accessible.first(where: { $0.0 == groupIdentifier })
-            ?? (accessible.count == 1 ? accessible.first : nil) {
-            lastResolutionError = nil
-            return selected
+        for group in candidates.sorted() {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+                lastResolutionError = nil
+                return (group, url)
+            }
         }
         let error = SharedContainerError.noAccessibleAppGroup
         lastResolutionError = error.localizedDescription

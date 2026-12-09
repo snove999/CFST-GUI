@@ -878,16 +878,14 @@ struct SettingsView: View {
         .onAppear { refreshAppGroupStatus() }
     }
 
-    /// App Group 状态：有解析错误显示报错文案，否则显示容器是否可用。
-    /// 直接读静态值会触发一次 resolveContainer（重读 mobileprovision），
-    /// 只在进入诊断区和点刷新时读，不在 body 里每次算。
+    /// App Group 状态：解析成功显示实际选中的组（运行时自动选的，不一定是
+    /// 配置组），失败显示报错文案。只在进入诊断区和点刷新时解析一次，
+    /// 不在 body 里每次算。
     private func refreshAppGroupStatus() {
-        // 先调 isAvailable 触发一次解析（失败会写 lastResolutionError），再读错误。
-        let available = SharedContainerService.isAvailable
-        if let error = SharedContainerService.lastResolutionError {
+        if let resolved = try? SharedContainerService.resolveContainer() {
+            appGroupStatusText = "App Group：可用（\(resolved.group)）"
+        } else if let error = SharedContainerService.lastResolutionError {
             appGroupStatusText = "App Group：\(error)"
-        } else if available {
-            appGroupStatusText = "App Group：可用（\(SharedContainerService.groupIdentifier)）"
         } else {
             appGroupStatusText = "App Group：不可用（未签名安装时可能不生效）"
         }

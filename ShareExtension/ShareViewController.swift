@@ -4,12 +4,11 @@ import UniformTypeIdentifiers
 /// Share Extension：接收其它 App 分享来的 IP 清单文件 / 文本，
 /// 写入 App Group 共享容器，供主 App 读取。
 ///
-/// 配置组 group.06889f83758db2d2.1 是首选组，不是唯一组：解析时先读
-/// Bundle.main 里 embedded.mobileprovision 的
-/// Entitlements.com.apple.security.application-groups，候选组 = provision 组
-/// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它。
-/// 未签名安装时 App Group 可能不生效，选不出可用组时在界面上显示
-/// 明确报错，不静默丢弃。本文件不引用主 App 的任何类型。
+/// 证书无关：不依赖写死的组名。解析时读 Bundle.main 里
+/// embedded.mobileprovision 的 Entitlements.com.apple.security.application-groups，
+/// 候选组 = provision 组 + 配置组；排好序后取第一个可访问的组，与主 App
+/// 用同一条规则，两边落在同一个组上。未签名安装时 App Group 可能不生效，
+/// 选不出可用组时在界面上显示明确报错，不静默丢弃。本文件不引用主 App 的任何类型。
 /// 导入计数：loadItem 回调在任意线程执行，用锁保护。
 /// 放文件作用域（不嵌进 ShareViewController），避免继承 @MainActor 隔离。
 private final class ShareImportCounts: @unchecked Sendable {
@@ -124,21 +123,18 @@ final class ShareViewController: UIViewController {
     }
 
     /// 解析并选中一个可访问的共享容器：候选组 = provision 组 + 配置组
-    /// （appGroupID）；优先用配置组，否则仅当恰有一个可访问组时用它；
-    /// 选不出时抛 noAccessibleAppGroup。本函数是唯一调用
+    /// （appGroupID，只是候选之一，不优先）；排好序后取第一个可访问的组，
+    /// 与主 App 用同一条规则。选不出时抛 noAccessibleAppGroup。本函数是唯一调用
     /// containerURL(forSecurityApplicationGroupIdentifier:) 的地方。
     private func resolveContainer() throws -> (group: String, url: URL) {
         var candidates = provisionGroups()
         if !candidates.contains(appGroupID) {
             candidates.append(appGroupID)
         }
-        let accessible = candidates.compactMap { group -> (String, URL)? in
-            guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-            return (group, url)
-        }
-        if let selected = accessible.first(where: { $0.0 == appGroupID })
-            ?? (accessible.count == 1 ? accessible.first : nil) {
-            return selected
+        for group in candidates.sorted() {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+                return (group, url)
+            }
         }
         throw ShareInboxError.noAccessibleAppGroup
     }
