@@ -444,7 +444,7 @@ struct SourcesView: View {
                 .pickerStyle(.segmented)
                 .disabled(!coloEnabled)
                 TextField("COLO 值（逗号分隔，如 SJC,LAX）", text: $coloText)
-                    .textInputAutocapitalization(.allCharacters)
+                    .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
                     .disabled(!coloEnabled)

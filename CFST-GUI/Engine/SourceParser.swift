@@ -55,7 +55,7 @@ public struct SourceParseResult: Sendable {
 
 public enum SourceParser {
     /// 端口选项：任意（用全局 tcpPort）或固定端口。
-    public enum PortOption: Sendable, Equatable {
+    public enum PortOption: Sendable, Equatable, Hashable {
         case any
         case fixed(Int)
 
@@ -329,7 +329,7 @@ public enum SourceParser {
         while index < totalCount {
             if isFull() { break }
             let value = network &+ UInt32(index)
-            addEntry(ipv4String(value), port: port)
+            addEntry(ip: ipv4String(value), port: port)
             index += 1
         }
         if index < totalCount, !isFull() {

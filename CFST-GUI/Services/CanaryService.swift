@@ -378,19 +378,20 @@ public final class CanaryService: Sendable {
                 invalid.append(target)
             }
         }
+        let invalidSnapshot = invalid
         let now = Date()
         await stateStore.update { state in
             state.level2LastRunAt = now
-            if invalid.isEmpty {
+            if invalidSnapshot.isEmpty {
                 state.level2ConsecutiveFailures = 0
             } else {
                 state.level2ConsecutiveFailures += 1
             }
-            state.level2LastSummary = "探测 \(failed.count) 个，失效 \(invalid.count)"
+            state.level2LastSummary = "探测 \(failed.count) 个，失效 \(invalidSnapshot.count)"
             // 失效的记入列表；L2 通过的从列表移除（恢复）。
             var failedSet = Set(state.failedAddresses)
-            for target in invalid { failedSet.insert(target.address) }
-            for target in failed where !invalid.contains(where: { $0.address == target.address }) {
+            for target in invalidSnapshot { failedSet.insert(target.address) }
+            for target in failed where !invalidSnapshot.contains(where: { $0.address == target.address }) {
                 failedSet.remove(target.address)
             }
             state.failedAddresses = Array(failedSet).sorted()

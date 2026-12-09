@@ -30,7 +30,7 @@ public enum SharedContainerService {
     public static let groupIdentifier = "group.com.ios.cfst-gui"
 
     /// 最近一次解析失败的原因；解析成功时清掉。供界面/诊断读。
-    public static var lastResolutionError: String?
+    nonisolated(unsafe) public static var lastResolutionError: String?
 
     /// 读 embedded.mobileprovision 里的 App Group 列表；无 provision
     /// 或解析失败时返回 []（配置组仍在候选里）。

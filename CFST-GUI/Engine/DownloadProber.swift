@@ -115,7 +115,7 @@ public final class DownloadProber: @unchecked Sendable {
             throw lastError ?? DownloadError.noData
         }
         let speeds = outcomes.map { $0.mbps }.sorted()
-        let medianMbps = median(speeds)
+        let medianMbps = DownloadProber.median(speeds)
         let medianOutcome = outcomes.min(by: {
             abs($0.mbps - medianMbps) < abs($1.mbps - medianMbps)
         }) ?? outcomes[0]

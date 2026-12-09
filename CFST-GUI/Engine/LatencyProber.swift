@@ -144,6 +144,30 @@ final class ResumeOnce<T>: @unchecked Sendable {
     }
 }
 
+// MARK: - NW 连接句柄盒（取消时可从 onCancel 闭包里取消连接）
+
+/// NWConnection 的 Sendable 盒：连接在 continuation 闭包内创建后存入；
+/// withTaskCancellationHandler 的 onCancel 经盒取消连接，使
+/// withCheckedThrowingContinuation 在超时/取消时能真正退出，
+/// 而不是等 NW 内部超时（黑洞 IP 会拖几十秒，1000ms 超时失效）。
+private final class NWConnectionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: NWConnection?
+
+    func store(_ connection: NWConnection) {
+        lock.lock()
+        self.connection = connection
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        let connection = self.connection
+        lock.unlock()
+        connection?.cancel()
+    }
+}
+
 // MARK: - IP 直连的证书校验代理
 
 /// URLSession 任务级证书校验代理。
@@ -246,10 +270,10 @@ public final class LatencyProber: @unchecked Sendable {
             if status == 204, headers["x-g204-status"] != nil {
                 return DomainCheckResult(
                     servesDomain: true, statusCode: status,
-                    colo: coloFromCFRay(headers["cf-ray"]), country: nil
+                    colo: LatencyProber.coloFromCFRay(headers["cf-ray"]), country: nil
                 )
             }
-            if status == 403 || bodyContains1034(body) {
+            if status == 403 || LatencyProber.bodyContains1034(body) {
                 return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: status)
             }
             if status == 204 {
@@ -264,14 +288,14 @@ public final class LatencyProber: @unchecked Sendable {
         let (status, headers, body) = try await fetchOnce(
             session: session, request: traceRequest, timeoutSeconds: timeoutSeconds
         )
-        if status == 403 || bodyContains1034(body) {
+        if status == 403 || LatencyProber.bodyContains1034(body) {
             return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: status)
         }
         if status == 200, let text = String(data: body, encoding: .utf8) {
-            let fields = parseTraceBody(text)
+            let fields = LatencyProber.parseTraceBody(text)
             return DomainCheckResult(
                 servesDomain: true, statusCode: status,
-                colo: fields.colo ?? coloFromCFRay(headers["cf-ray"]),
+                colo: fields.colo ?? LatencyProber.coloFromCFRay(headers["cf-ray"]),
                 country: fields.country
             )
         }
@@ -281,10 +305,11 @@ public final class LatencyProber: @unchecked Sendable {
     private func fetchOnce(
         session: URLSession, request: URLRequest, timeoutSeconds: Double
     ) async throws -> (status: Int, headers: [String: String], body: Data) {
-        var request = request
-        request.timeoutInterval = timeoutSeconds
+        var timedRequest = request
+        timedRequest.timeoutInterval = timeoutSeconds
+        let finalRequest = timedRequest
         let (data, response) = try await withProbeTimeout(seconds: timeoutSeconds) {
-            try await session.data(for: request)
+            try await session.data(for: finalRequest)
         }
         guard let http = response as? HTTPURLResponse else {
             throw LatencyError.httpFailed(-1)
@@ -362,24 +387,30 @@ public final class LatencyProber: @unchecked Sendable {
             throw LatencyError.invalidInput("port \(port)")
         }
         let start = Date()
-        return try await withCheckedThrowingContinuation { continuation in
-            let once = ResumeOnce<Double>(continuation)
-            let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: .tcp)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    once.resume(returning: Date().timeIntervalSince(start) * 1000)
-                    connection.cancel()
-                case .failed(let error):
-                    once.resume(throwing: LatencyError.connectionFailed(error.localizedDescription))
-                    connection.cancel()
-                case .cancelled:
-                    once.resume(throwing: LatencyError.cancelled)
-                default:
-                    break
+        let box = NWConnectionBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce<Double>(continuation)
+                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: .tcp)
+                box.store(connection)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        once.resume(returning: Date().timeIntervalSince(start) * 1000)
+                        connection.cancel()
+                    case .failed(let error):
+                        once.resume(throwing: LatencyError.connectionFailed(error.localizedDescription))
+                        connection.cancel()
+                    case .cancelled:
+                        once.resume(throwing: LatencyError.cancelled)
+                    default:
+                        break
+                    }
                 }
+                connection.start(queue: .global(qos: .userInitiated))
             }
-            connection.start(queue: .global(qos: .userInitiated))
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -412,11 +443,11 @@ public final class LatencyProber: @unchecked Sendable {
         }
         let tlsOptions = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(
-            tlsOptions.securityProtocolOptions, .tlsProtocol12
+            tlsOptions.securityProtocolOptions, .TLSv12
         )
         domain.withCString { cString in
             sec_protocol_options_set_tls_server_name(
-                tlsOptions.securityProtocolOptions, cString, domain.utf8.count
+                tlsOptions.securityProtocolOptions, cString
             )
         }
         sec_protocol_options_set_verify_block(
@@ -433,24 +464,30 @@ public final class LatencyProber: @unchecked Sendable {
         )
         let parameters = NWParameters(tls: tlsOptions)
         let start = Date()
-        return try await withCheckedThrowingContinuation { continuation in
-            let once = ResumeOnce<Double>(continuation)
-            let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: parameters)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    once.resume(returning: Date().timeIntervalSince(start) * 1000)
-                    connection.cancel()
-                case .failed(let error):
-                    once.resume(throwing: LatencyError.tlsFailed(error.localizedDescription))
-                    connection.cancel()
-                case .cancelled:
-                    once.resume(throwing: LatencyError.cancelled)
-                default:
-                    break
+        let box = NWConnectionBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce<Double>(continuation)
+                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: parameters)
+                box.store(connection)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        once.resume(returning: Date().timeIntervalSince(start) * 1000)
+                        connection.cancel()
+                    case .failed(let error):
+                        once.resume(throwing: LatencyError.tlsFailed(error.localizedDescription))
+                        connection.cancel()
+                    case .cancelled:
+                        once.resume(throwing: LatencyError.cancelled)
+                    default:
+                        break
+                    }
                 }
+                connection.start(queue: .global(qos: .userInitiated))
             }
-            connection.start(queue: .global(qos: .userInitiated))
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -509,13 +546,13 @@ public final class LatencyProber: @unchecked Sendable {
             let tlsMs = try await tlsHandshake(ip: ip, port: port, domain: domain, timeoutMs: timeoutMs)
             return LatencyResult(
                 mode: .w204, delayMs: tlsMs,
-                colo: coloFromCFRay(headers["cf-ray"]),
+                colo: LatencyProber.coloFromCFRay(headers["cf-ray"]),
                 statusCode: status, endpointMissing: true
             )
         }
         return LatencyResult(
             mode: .w204, delayMs: delayMs,
-            colo: coloFromCFRay(headers["cf-ray"]),
+            colo: LatencyProber.coloFromCFRay(headers["cf-ray"]),
             statusCode: status, endpointMissing: false
         )
     }
@@ -541,6 +578,7 @@ private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Send
     private var outcome: Outcome?
     private var body = Data()
     private var continuation: CheckedContinuation<Outcome, Error>?
+    private var dataTask: URLSessionDataTask?
 
     init(request: URLRequest, start: Date, sniDomain: String) {
         self.request = request
@@ -549,12 +587,22 @@ private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func run(session: URLSession) async throws -> Outcome {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Outcome, Error>) in
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Outcome, Error>) in
+                lock.lock()
+                self.continuation = continuation
+                lock.unlock()
+                let task = session.dataTask(with: request)
+                lock.lock()
+                self.dataTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
             lock.lock()
-            self.continuation = continuation
+            let task = dataTask
             lock.unlock()
-            let task = session.dataTask(with: request)
-            task.resume()
+            task?.cancel()
         }
     }
 
