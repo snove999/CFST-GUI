@@ -344,7 +344,9 @@ public final class SchedulerService: Sendable {
     /// 同一 identifier 只注册一次：启动时的 .task 可能重跑，重复注册
     /// 会替换已有回调，行为未定；这里按 identifier 去重。
     private static let registrationLock = NSLock()
-    private static var registeredIdentifiers = Set<String>()
+    // 全部访问都在 registerOnce 里经 registrationLock 保护，标 nonisolated(unsafe)
+    // 是实话，不是绕过：锁就是这里的同步机制（见编译器 note 第 3 条）。
+    private nonisolated(unsafe) static var registeredIdentifiers = Set<String>()
 
     private static func registerOnce(
         identifier: String, handler: @escaping (BGTask) -> Void

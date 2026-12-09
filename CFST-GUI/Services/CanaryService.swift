@@ -335,11 +335,11 @@ public final class CanaryService: Sendable {
                 ip: record.ip, port: record.port, domain: cfip.domain, timeoutMs: probe.traceTimeoutMs
             )
             guard check.servesDomain, !check.isZone1034 else { return false }
-            let latencyMs = try await latency.measureLatency(
+            let result = try await latency.measureLatency(
                 ip: record.ip, port: record.port, domain: cfip.domain,
                 mode: cfip.delayMode, pingTimes: probe.pingTimes, timeoutMs: probe.traceTimeoutMs
             )
-            return latencyMs < Double(probe.maxDelayMs)
+            return result.delayMs < Double(probe.maxDelayMs)
         } catch {
             return false
         }
