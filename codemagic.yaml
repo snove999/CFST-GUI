@@ -1,0 +1,60 @@
+# CFST-GUI on Codemagic
+# Mirrors .github/workflows/ios.yml: Xcode 26.6, Release, simulator + device
+# builds, unsigned IPA packaged from the device .app. No triggering section,
+# so builds start manually only. Local draft, not pushed yet.
+
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 26.6
+    scripts:
+      - name: Pin Xcode 26.6
+        script: |
+          set -euo pipefail
+          xcodebuild -version | tee BUILD_LOG.txt
+          if ! grep -q "Xcode 26.6" BUILD_LOG.txt; then
+            echo "需要 Xcode 26.6，当前：$(head -n 1 BUILD_LOG.txt)"
+            exit 1
+          fi
+      - name: Build (iOS Simulator, Release)
+        script: |
+          set -euo pipefail
+          xcodebuild \
+            -project CFST-GUI.xcodeproj \
+            -scheme CFST-GUI \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "Build" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee -a BUILD_LOG.txt
+      - name: Build (device arm64, Release)
+        script: |
+          set -euo pipefail
+          xcodebuild \
+            -project CFST-GUI.xcodeproj \
+            -scheme CFST-GUI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "Build" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee -a BUILD_LOG.txt
+          APP_PATH="Build/Build/Products/Release-iphoneos/CFST-GUI.app"
+          test -d "$APP_PATH" || { echo "未找到产物：$APP_PATH"; ls -R Build/Build/Products || true; exit 1; }
+          echo "产物：$APP_PATH" | tee -a BUILD_LOG.txt
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP_PATH="Build/Build/Products/Release-iphoneos/CFST-GUI.app"
+          rm -rf Payload CFST-GUI.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r CFST-GUI.ipa Payload
+          shasum -a 256 CFST-GUI.ipa > CFST-GUI.ipa.sha256
+          cat CFST-GUI.ipa.sha256 | tee -a BUILD_LOG.txt
+    artifacts:
+      - CFST-GUI.ipa
+      - CFST-GUI.ipa.sha256
+      - BUILD_LOG.txt
