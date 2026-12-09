@@ -7,16 +7,20 @@
 // 证书校验说明（重要，2026-12-10 改回上游默认）：
 // - 对 IP 字面量直连时不校验证书链（上游 CFST-GUI 默认 verify_tls_certificate=false；
 //   CloudflareST / CFIP 拨 IP 同样不校验，只测握手与 HTTP 响应）。
-//   之前按任务要求改成的严格校验（SecPolicyCreateSSL 按域名评估）已证实误杀：
-//   179.253.229.53（DMIT）与 43.159.4.80（腾讯香港）两个非 CF 段 VPS 在 Loon 里
-//   用同一域名 wks.snove.us.ci 做 SNI 能通，在 App 里第 ① 步就因证书不匹配被拒，
-//   全判超时。注意：放行证书只过 TLS 这一关，之后仍需服务器真的回 /__gen204 或
-//   /cdn-cgi/trace，否则判不服务此域名——trojan / VLESS 节点服务器一般不回这两个端点。
-// - 连域名本身（非 IP）时走系统默认校验。
-// - NWConnection TLS 用 sec_protocol_options_set_tls_server_name 设 SNI，
-//   并用 sec_protocol_options_set_verify_block 以域名策略评估信任链。
-// - COLO 不设独立 Trace 阶段：从 CF-Ray 响应头（后缀）或
-//   /cdn-cgi/trace 响应体（colo= 行）解析；国家取 loc= 行。
+// - SNI 说明（2026-12-10 03:42，用户指出 __gen204 应走 IP + 域名后查实）：
+//   之前 __gen204 / trace 走 URLSession，URL 是 https://IP:port/__gen204，
+//   只在 Host 头里放域名。URLSession 的 TLS SNI 取自 URL 的 host（即 IP 字面量），
+//   Host 头改不了 SNI；IPTrustDelegate 存了 sniDomain 却从没用来设 SNI。
+//   只有 NWConnection 的 sec_protocol_options_set_tls_server_name 能真设 SNI。
+//   反代 / SNI 路由的服务器（DMIT 等）按 SNI 选上游，SNI=IP 时不知道要转给
+//   wks.snove.us.ci，于是 HTTP 不回、连接挂起，第 ① 步在 1200ms 内拿不到
+//   204 就判超时。Loon 能通正是因为它把 SNI 设成了域名。
+//   所以 __gen204 / trace / TTFB 改走 NWConnection + TLS（SNI=域名）+
+//   手写 HTTP/1.1，不再用 URLSession 直连 IP。DownloadProber 的 /__speed
+//   同病，2026-12-10 03:49 一并改走 NW（见 DownloadProber.swift）。
+//   另：2026-12-10 03:49 用户纠正，三种模式都超时——第 ① 步域名检查
+//   挡在所有延迟模式前面，旧版里 checkServesDomain 先超时，第 ② 步
+//   tcp/tls 根本没跑到，不能从超时图推出 tcp/tls 本身通不通。
 
 import Foundation
 import Network
@@ -170,37 +174,108 @@ private final class NWConnectionBox: @unchecked Sendable {
     }
 }
 
-// MARK: - IP 直连的证书校验代理
+// MARK: - NW 直连 HTTP（SNI=域名）
 
-/// URLSession 任务级证书校验代理。
-/// - 目标为 IP 字面量时：按上游默认 verify_tls_certificate=false，不校验证书链，
-///   直接接受（只测握手与 HTTP 响应是否服务该域名）。
-/// - 目标为域名本身时：走系统默认处理。
-final class IPTrustDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let sniDomain: String
-    private let isIPLiteral: Bool
+/// NW 直连 HTTP 响应：状态码、响应头（小写键）、body、首字节耗时。
+public struct NWHTTPResponse: Sendable {
+    public var status: Int
+    public var headers: [String: String]
+    public var body: Data
+    public var firstByteMs: Double?
+}
 
-    init(sniDomain: String, isIPLiteral: Bool) {
-        self.sniDomain = sniDomain
-        self.isIPLiteral = isIPLiteral
+/// NW 接收状态：攒数据、记首字节、头部完整或 body 够 Content-Length 即结算。
+private final class NWHTTPReceiveState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var firstByteMs: Double?
+    private let start: Date
+    private let once: ResumeOnce<NWHTTPResponse>
+    private var finished = false
+
+    init(start: Date, once: ResumeOnce<NWHTTPResponse>) {
+        self.start = start
+        self.once = once
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
+    func receive(connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            self.lock.lock()
+            if let data, !data.isEmpty {
+                if self.firstByteMs == nil {
+                    self.firstByteMs = Date().timeIntervalSince(self.start) * 1000
+                }
+                self.buffer.append(data)
+            }
+            let bufferCopy = self.buffer
+            let firstByteMs = self.firstByteMs
+            self.lock.unlock()
+            if let error {
+                self.finish(throwing: LatencyError.connectionFailed(error.localizedDescription))
+                connection.cancel()
+                return
+            }
+            if let parsed = NWHTTPReceiveState.parse(bufferCopy, firstByteMs: firstByteMs) {
+                self.finish(returning: parsed)
+                connection.cancel()
+                return
+            }
+            if isComplete {
+                // 服务端关连接才结算：无完整头部时按 HTTP 失败算。
+                if let parsed = NWHTTPReceiveState.parse(bufferCopy, firstByteMs: firstByteMs) {
+                    self.finish(returning: parsed)
+                } else {
+                    self.finish(throwing: LatencyError.httpFailed(-1))
+                }
+                connection.cancel()
+                return
+            }
+            self.receive(connection: connection)
         }
-        guard isIPLiteral else {
-            completionHandler(.performDefaultHandling, nil)
-            return
+    }
+
+    /// 头部完整即解析；204 或 body 已达 Content-Length 时可提前结算，
+    /// 不等服务端关连接。chunked 响应不按帧拆 body：__gen204 / trace
+    /// 只读状态码、响应头与 colo=/loc= 行，帧头不影响判定。
+    static func parse(_ buffer: Data, firstByteMs: Double?) -> NWHTTPResponse? {
+        guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let headerData = buffer[buffer.startIndex..<headerEnd.lowerBound]
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else { return nil }
+        let parts = statusLine.split(separator: " ")
+        guard parts.count >= 2, let status = Int(parts[1]) else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[key] = value
         }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        let body = Data(buffer[headerEnd.upperBound...])
+        if status == 204 { return NWHTTPResponse(status: status, headers: headers, body: body, firstByteMs: firstByteMs) }
+        if let lengthString = headers["content-length"], let length = Int(lengthString) {
+            guard body.count >= length else { return nil }
+            return NWHTTPResponse(status: status, headers: headers, body: Data(body.prefix(length)), firstByteMs: firstByteMs)
+        }
+        return nil
+    }
+
+    func finish(returning value: NWHTTPResponse) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        lock.unlock()
+        once.resume(returning: value)
+    }
+
+    func finish(throwing error: Error) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        lock.unlock()
+        once.resume(throwing: error)
     }
 }
 
@@ -213,32 +288,72 @@ public final class LatencyProber: @unchecked Sendable {
 
     public init() {}
 
-    // MARK: 会话
-
-    /// IP 直连会话：SNI=域名、最低 TLS 1.2、IP 直连不校验证书（见文件头说明）。
-    private func ipSession(sniDomain: String, isIPLiteral: Bool) -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 30
-        let delegate = IPTrustDelegate(sniDomain: sniDomain, isIPLiteral: isIPLiteral)
-        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    /// 对 IP 发一次 HTTPS GET：NWConnection + TLS，SNI=域名（见文件头 SNI 说明），
+    /// 不校验证书链，手写 HTTP/1.1，Host 头=域名。
+    /// 即 https://IP:port/path，TLS SNI 与 Host 都是域名——用户 03:42 指出的做法。
+    private func fetchViaNW(
+        ip: String, port: Int, domain: String, path: String, timeoutMs: Int
+    ) async throws -> NWHTTPResponse {
+        try await withProbeTimeout(seconds: Double(timeoutMs) / 1000) {
+            try await self.fetchViaNWOnce(ip: ip, port: port, domain: domain, path: path)
+        }
     }
 
-    /// 对 IP 的请求：https://IP/path，Host 头为域名。
-    private func ipRequest(ip: String, port: Int, path: String, domain: String) -> URLRequest? {
-        let host = ip.contains(":") ? "[\(ip)]" : ip
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.port = port == 443 ? nil : port
-        components.path = path
-        guard let url = components.url else { return nil }
-        var request = URLRequest(url: url)
-        request.setValue(domain, forHTTPHeaderField: "Host")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        return request
+    private func fetchViaNWOnce(
+        ip: String, port: Int, domain: String, path: String
+    ) async throws -> NWHTTPResponse {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+            throw LatencyError.invalidInput("port \(port)")
+        }
+        let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(
+            tlsOptions.securityProtocolOptions, .TLSv12
+        )
+        domain.withCString { cString in
+            sec_protocol_options_set_tls_server_name(
+                tlsOptions.securityProtocolOptions, cString
+            )
+        }
+        sec_protocol_options_set_verify_block(
+            tlsOptions.securityProtocolOptions,
+            { _, _, complete in complete(true) },
+            .main
+        )
+        let parameters = NWParameters(tls: tlsOptions)
+        let start = Date()
+        let box = NWConnectionBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce<NWHTTPResponse>(continuation)
+                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: parameters)
+                box.store(connection)
+                let recvState = NWHTTPReceiveState(start: start, once: once)
+                connection.stateUpdateHandler = { connState in
+                    switch connState {
+                    case .ready:
+                        let request = "GET \(path) HTTP/1.1\r\nHost: \(domain)\r\nUser-Agent: \(self.userAgent)\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                        connection.send(content: Data(request.utf8), completion: .contentProcessed { error in
+                            if let error {
+                                recvState.finish(throwing: LatencyError.connectionFailed(error.localizedDescription))
+                                connection.cancel()
+                                return
+                            }
+                            recvState.receive(connection: connection)
+                        })
+                    case .failed(let error):
+                        recvState.finish(throwing: LatencyError.connectionFailed(error.localizedDescription))
+                        connection.cancel()
+                    case .cancelled:
+                        recvState.finish(throwing: LatencyError.cancelled)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: .global(qos: .userInitiated))
+            }
+        } onCancel: {
+            box.cancel()
+        }
     }
 
     // MARK: 域名服务检查（CFIP 第 1 步）
@@ -254,69 +369,37 @@ public final class LatencyProber: @unchecked Sendable {
         domain: String,
         timeoutMs: Int
     ) async throws -> DomainCheckResult {
-        let session = ipSession(sniDomain: domain, isIPLiteral: true)
-        defer { session.invalidateAndCancel() }
-        let timeoutSeconds = Double(timeoutMs) / 1000
-
-        // __gen204
-        if let request = ipRequest(ip: ip, port: port, path: "/__gen204", domain: domain) {
-            let (status, headers, body) = try await fetchOnce(
-                session: session, request: request, timeoutSeconds: timeoutSeconds
+        // __gen204：NW 直连，SNI=域名（见文件头）。
+        let gen204 = try await fetchViaNW(
+            ip: ip, port: port, domain: domain, path: "/__gen204", timeoutMs: timeoutMs
+        )
+        if gen204.status == 204, gen204.headers["x-g204-status"] != nil {
+            return DomainCheckResult(
+                servesDomain: true, statusCode: gen204.status,
+                colo: LatencyProber.coloFromCFRay(gen204.headers["cf-ray"]), country: nil
             )
-            if status == 204, headers["x-g204-status"] != nil {
-                return DomainCheckResult(
-                    servesDomain: true, statusCode: status,
-                    colo: LatencyProber.coloFromCFRay(headers["cf-ray"]), country: nil
-                )
-            }
-            if status == 403 || LatencyProber.bodyContains1034(body) {
-                return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: status)
-            }
-            if status == 204 {
-                // 204 但无 X-G204-Status：端点行为异常，继续用 trace 复核。
-            }
         }
+        if gen204.status == 403 || LatencyProber.bodyContains1034(gen204.body) {
+            return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: gen204.status)
+        }
+        // 204 但无 X-G204-Status：端点行为异常，继续用 trace 复核。
 
         // /cdn-cgi/trace 回落
-        guard let traceRequest = ipRequest(ip: ip, port: port, path: "/cdn-cgi/trace", domain: domain) else {
-            throw LatencyError.invalidInput(ip)
-        }
-        let (status, headers, body) = try await fetchOnce(
-            session: session, request: traceRequest, timeoutSeconds: timeoutSeconds
+        let trace = try await fetchViaNW(
+            ip: ip, port: port, domain: domain, path: "/cdn-cgi/trace", timeoutMs: timeoutMs
         )
-        if status == 403 || LatencyProber.bodyContains1034(body) {
-            return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: status)
+        if trace.status == 403 || LatencyProber.bodyContains1034(trace.body) {
+            return DomainCheckResult(servesDomain: false, isZone1034: true, statusCode: trace.status)
         }
-        if status == 200, let text = String(data: body, encoding: .utf8) {
+        if trace.status == 200, let text = String(data: trace.body, encoding: .utf8) {
             let fields = LatencyProber.parseTraceBody(text)
             return DomainCheckResult(
-                servesDomain: true, statusCode: status,
-                colo: fields.colo ?? LatencyProber.coloFromCFRay(headers["cf-ray"]),
+                servesDomain: true, statusCode: trace.status,
+                colo: fields.colo ?? LatencyProber.coloFromCFRay(trace.headers["cf-ray"]),
                 country: fields.country
             )
         }
-        return DomainCheckResult(servesDomain: false, statusCode: status)
-    }
-
-    private func fetchOnce(
-        session: URLSession, request: URLRequest, timeoutSeconds: Double
-    ) async throws -> (status: Int, headers: [String: String], body: Data) {
-        var timedRequest = request
-        timedRequest.timeoutInterval = timeoutSeconds
-        let finalRequest = timedRequest
-        let (data, response) = try await withProbeTimeout(seconds: timeoutSeconds) {
-            try await session.data(for: finalRequest)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw LatencyError.httpFailed(-1)
-        }
-        var headers: [String: String] = [:]
-        for (key, value) in http.allHeaderFields {
-            if let key = key as? String, let value = value as? String {
-                headers[key.lowercased()] = value
-            }
-        }
-        return (http.statusCode, headers, data)
+        return DomainCheckResult(servesDomain: false, statusCode: trace.status)
     }
 
     static func bodyContains1034(_ body: Data) -> Bool {
@@ -486,195 +569,54 @@ public final class LatencyProber: @unchecked Sendable {
 
     // MARK: TTFB
 
-    /// TTFB：对 https://IP/cdn-cgi/trace 取首字节（Host=domain，IP 直连不校验证书）。
-    /// 会话代理即 TTFBProbe 本身：同时处理证书挑战（IP 直连直接接受）与首字节回调。
+    /// TTFB：NW 直连 /cdn-cgi/trace 取首字节（SNI=域名，见文件头）。
     public func ttfb(ip: String, port: Int, domain: String, timeoutMs: Int) async throws -> LatencyResult {
-        guard var request = ipRequest(ip: ip, port: port, path: "/cdn-cgi/trace", domain: domain) else {
-            throw LatencyError.invalidInput(ip)
-        }
-        request.timeoutInterval = Double(timeoutMs) / 1000
-        let start = Date()
-        let probe = TTFBProbe(request: request, start: start, sniDomain: domain)
-        let config = URLSessionConfiguration.ephemeral
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        let session = URLSession(configuration: config, delegate: probe, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let firstByte = try await withProbeTimeout(seconds: Double(timeoutMs) / 1000) {
-            try await probe.run(session: session)
-        }
-        if firstByte.status == 403 || firstByte.bodyContains1034 {
+        let response = try await fetchViaNW(
+            ip: ip, port: port, domain: domain, path: "/cdn-cgi/trace", timeoutMs: timeoutMs
+        )
+        if response.status == 403 || LatencyProber.bodyContains1034(response.body) {
             throw LatencyError.zone1034
         }
+        let fields = String(data: response.body, encoding: .utf8)
+            .map { LatencyProber.parseTraceBody($0) }
         return LatencyResult(
-            mode: .ttfb, delayMs: firstByte.delayMs,
-            colo: firstByte.colo, country: firstByte.country,
-            statusCode: firstByte.status, traceLatencyMs: firstByte.delayMs
+            mode: .ttfb, delayMs: response.firstByteMs ?? Double(timeoutMs),
+            colo: fields?.colo ?? LatencyProber.coloFromCFRay(response.headers["cf-ray"]),
+            country: fields?.country,
+            statusCode: response.status, traceLatencyMs: response.firstByteMs
         )
     }
 
     // MARK: generate_204（热连接）
 
-    /// w204：同一 URLSession 先发一次预热请求丢弃计时（热连接），
-    /// 再发正式请求计时。响应头含 X-G204-Status 才算有效；
+    /// w204：NW 直连 __gen204，SNI=域名（见文件头）。
+    /// 预热与正式各是一次新 NW 连接（URLSession 的热连接复用不再适用），
+    /// 正式延迟含 TLS 握手耗时；响应头含 X-G204-Status 才算有效，
     /// 无则回落 TLS 握手计时，并置 endpointMissing=true。
     public func generate204(ip: String, port: Int, domain: String, timeoutMs: Int) async throws -> LatencyResult {
-        let session = ipSession(sniDomain: domain, isIPLiteral: true)
-        defer { session.invalidateAndCancel() }
-        guard let request = ipRequest(ip: ip, port: port, path: "/__gen204", domain: domain) else {
-            throw LatencyError.invalidInput(ip)
-        }
-        let timeoutSeconds = Double(timeoutMs) / 1000
-
-        // 预热：丢弃计时与结果，只为复用同一热连接。
-        _ = try? await fetchOnce(session: session, request: request, timeoutSeconds: timeoutSeconds)
+        // 预热：丢弃计时与结果。
+        _ = try? await fetchViaNW(ip: ip, port: port, domain: domain, path: "/__gen204", timeoutMs: timeoutMs)
 
         let start = Date()
-        let (status, headers, _) = try await fetchOnce(session: session, request: request, timeoutSeconds: timeoutSeconds)
+        let response = try await fetchViaNW(ip: ip, port: port, domain: domain, path: "/__gen204", timeoutMs: timeoutMs)
         let delayMs = Date().timeIntervalSince(start) * 1000
-        if status == 403 {
+        if response.status == 403 {
             throw LatencyError.zone1034
         }
-        guard headers["x-g204-status"] != nil else {
+        guard response.headers["x-g204-status"] != nil else {
             // 端点缺失：回落 TLS 握手计时。
             let tlsMs = try await tlsHandshake(ip: ip, port: port, domain: domain, timeoutMs: timeoutMs)
             return LatencyResult(
                 mode: .w204, delayMs: tlsMs,
-                colo: LatencyProber.coloFromCFRay(headers["cf-ray"]),
-                statusCode: status, endpointMissing: true
+                colo: LatencyProber.coloFromCFRay(response.headers["cf-ray"]),
+                statusCode: response.status, endpointMissing: true
             )
         }
         return LatencyResult(
             mode: .w204, delayMs: delayMs,
-            colo: LatencyProber.coloFromCFRay(headers["cf-ray"]),
-            statusCode: status, endpointMissing: false
+            colo: LatencyProber.coloFromCFRay(response.headers["cf-ray"]),
+            statusCode: response.status, endpointMissing: false
         )
     }
 }
 
-// MARK: - TTFB 单次探测（首字节代理）
-
-/// 首字节时间探测：收到响应头即记时，随后继续收 body 用于 1034 复核。
-/// 同时处理证书挑战：IP 直连时按 SNI 域名策略评估证书链（与 IPTrustDelegate 同规则）。
-private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    struct Outcome: Sendable {
-        var delayMs: Double
-        var status: Int
-        var colo: String?
-        var country: String?
-        var bodyContains1034: Bool
-    }
-
-    private let request: URLRequest
-    private let start: Date
-    private let sniDomain: String
-    private let lock = NSLock()
-    private var outcome: Outcome?
-    private var body = Data()
-    private var continuation: CheckedContinuation<Outcome, Error>?
-    private var dataTask: URLSessionDataTask?
-
-    init(request: URLRequest, start: Date, sniDomain: String) {
-        self.request = request
-        self.start = start
-        self.sniDomain = sniDomain
-    }
-
-    func run(session: URLSession) async throws -> Outcome {
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Outcome, Error>) in
-                lock.lock()
-                self.continuation = continuation
-                lock.unlock()
-                let task = session.dataTask(with: request)
-                lock.lock()
-                self.dataTask = task
-                lock.unlock()
-                task.resume()
-            }
-        } onCancel: {
-            lock.lock()
-            let task = dataTask
-            lock.unlock()
-            task?.cancel()
-        }
-    }
-
-    private func finish(returning value: Outcome) {
-        lock.lock()
-        let continuation = continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(returning: value)
-    }
-
-    private func finish(throwing error: Error) {
-        lock.lock()
-        let continuation = continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(throwing: error)
-    }
-
-    // 证书挑战：IP 直连不校验证书链（上游默认 verify_tls_certificate=false），直接接受。
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
-        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
-        let delayMs = Date().timeIntervalSince(start) * 1000
-        if let http = response as? HTTPURLResponse {
-            var colo: String?
-            if let cfRay = http.value(forHTTPHeaderField: "CF-Ray") {
-                colo = LatencyProber.coloFromCFRay(cfRay)
-            }
-            lock.lock()
-            outcome = Outcome(delayMs: delayMs, status: http.statusCode, colo: colo, country: nil, bodyContains1034: false)
-            lock.unlock()
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.lock()
-        body.append(data)
-        lock.unlock()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        let result = outcome
-        let bodyCopy = body
-        lock.unlock()
-        guard var result else {
-            finish(throwing: error ?? LatencyError.httpFailed(-1))
-            return
-        }
-        if let error {
-            // 有错误时按失败结算（调用方映射为 timeout）。
-            finish(throwing: error)
-            return
-        }
-        if let text = String(data: bodyCopy, encoding: .utf8) {
-            let fields = LatencyProber.parseTraceBody(text)
-            result.colo = result.colo ?? fields.colo
-            result.country = fields.country
-            result.bodyContains1034 = LatencyProber.bodyContains1034(bodyCopy)
-        }
-        finish(returning: result)
-    }
-}

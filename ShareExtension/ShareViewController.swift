@@ -183,9 +183,18 @@ final class ShareViewController: UIViewController {
 
     private func finish(message: String) {
         statusLabel.text = message
-        // 短暂展示结果后关闭扩展。
+        // 短暂展示结果后跳回主 App：扩展本身只能 completeRequest 回到
+        // 分享来源 App，不会跳回主 App；用 URL Scheme 打开主 App，
+        // 主 App 回到前台时再查共享容器导入。打开失败时回落到
+        // completeRequest，至少回到来源 App，不卡在扩展里。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+            guard let self, let url = URL(string: "cfstgui://share-import") else {
+                self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+                return
+            }
+            self.extensionContext?.open(url) { [weak self] _ in
+                self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+            }
         }
     }
 }

@@ -20,6 +20,20 @@
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<!-- 分享导入后跳回主 App 用的 URL Scheme：Share Extension 用
+	     cfstgui://share-import 打开主 App；主 App 无此 Scheme 时扩展
+	     无法跳回，只能回到分享来源 App。 -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.ios.cfst-gui.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>cfstgui</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>

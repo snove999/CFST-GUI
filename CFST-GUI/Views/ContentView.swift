@@ -486,20 +486,30 @@ struct CardView<Content: View>: View {
 struct ContentView: View {
     @StateObject private var appState = AppState()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab = 0
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             DashboardView()
                 .tabItem { Label("Dashboard", systemImage: "gauge.with.dots.needle.33percent") }
+                .tag(0)
             ResultsView()
                 .tabItem { Label("Results", systemImage: "list.bullet.rectangle") }
+                .tag(1)
             SourcesView()
                 .tabItem { Label("Sources", systemImage: "tray.and.arrow.down") }
+                .tag(2)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(3)
         }
         .environmentObject(appState)
         .tint(AppTheme.accentEnd)
+        .onOpenURL { url in
+            // 分享导入跳回：cfstgui://share-import 直接切到 Sources，
+            // 才能立即看到状态栏和源列表；其他 URL 不切 tab。
+            if url.scheme == "cfstgui" { selectedTab = 2 }
+        }
         .task {
             await appState.loadInitialState()
             appState.setupBackgroundTasks()

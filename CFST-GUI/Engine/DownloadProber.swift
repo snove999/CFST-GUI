@@ -17,14 +17,19 @@
 // - 超时 1000ms（静态真实路径 5000ms，见 realPathTimeoutMs 的注释）；
 // - 可接受码校验（默认 [200,301,302,400,403,404]，206 分片响应亦接受）。
 //
-// 实现说明：
-// - 不用 AsyncBytes 的逐字节迭代（50MB 量级太慢），用 URLSessionDataDelegate
-//   按 Data 块累计；每流一个独立会话 + 代理。
-// - Range 头会随请求发出；/__speed 的 Worker 端把 Range 透传给上游再截断到
-//   mb 字节，响应未必是 206，速度仍按实际收到的字节计算。
-// - 预热期内到达的数据块不计入速度（整块按到达时间归属，边界块有 1 块以内的误差）。
+// SNI 说明（2026-12-10，用户指出 __gen204 应走 IP + 域名后查实，
+// 03:49 用户纠正：三种模式都超时，tcp/tls 能通的说法不对）：
+// 之前 __speed / __gen204 都走 URLSession，URL host 是 IP，域名只在 Host 头。
+// URLSession 的 TLS SNI 取自 URL host（IP），Host 头改不了 SNI；
+// 只有 NWConnection 的 sec_protocol_options_set_tls_server_name 能真设 SNI。
+// 另外第 ① 步域名检查挡在所有延迟模式前面：旧版里 checkServesDomain
+// 先超时，第 ② 步 tcp/tls 根本没跑到，所以三种模式全显示超时，
+// 不能从那三张超时图推出 tcp/tls 本身通不通。
+// 所以 __speed 也改走 NWConnection + TLS（SNI=域名）+ 手写 HTTP/1.1，
+// 静态源是域名 URL、SNI 本来就对，仍走 URLSession。
 
 import Foundation
+import Network
 import Security
 
 // MARK: - 错误与结果
@@ -208,7 +213,8 @@ public final class DownloadProber: @unchecked Sendable {
             totalTargetBytes: totalTarget,
             config: config,
             timeoutMs: config.timeoutMs,
-            upstreamMode: upstream.rawValue
+            upstreamMode: upstream.rawValue,
+            nwTarget: (ip: ip, port: port, domain: domain)
         )
     }
 
@@ -228,7 +234,8 @@ public final class DownloadProber: @unchecked Sendable {
             totalTargetBytes: totalTarget,
             config: config,
             timeoutMs: config.realPathTimeoutMs,
-            upstreamMode: url.host ?? url.absoluteString
+            upstreamMode: url.host ?? url.absoluteString,
+            nwTarget: nil
         )
     }
 
@@ -239,7 +246,8 @@ public final class DownloadProber: @unchecked Sendable {
         totalTargetBytes: Int64,
         config: CFIPConfig,
         timeoutMs: Int,
-        upstreamMode: String
+        upstreamMode: String,
+        nwTarget: (ip: String, port: Int, domain: String)?
     ) async throws -> DownloadAttemptOutcome {
         let streams = min(16, max(1, config.streams))
         let startedAt = Date()
@@ -252,6 +260,20 @@ public final class DownloadProber: @unchecked Sendable {
                 let start = Int64(index) * chunk
                 let end = index == streams - 1 ? totalTargetBytes - 1 : min((Int64(index) + 1) * chunk - 1, totalTargetBytes - 1)
                 group.addTask {
+                    // IP 直连（__speed）：走 NW + TLS（SNI=域名），见文件头；
+                    // 静态源是域名 URL，仍走 URLSession。
+                    if let nwTarget, let url = baseRequest.url {
+                        let pathAndQuery = url.path + (url.query.map { "?\($0)" } ?? "")
+                        return try await self.downloadOneStreamNW(
+                            ip: nwTarget.ip, port: nwTarget.port, domain: nwTarget.domain,
+                            pathAndQuery: pathAndQuery,
+                            range: "bytes=\(start)-\(end)",
+                            byteCap: end - start + 1,
+                            warmupEnd: warmupEnd, deadline: deadline,
+                            acceptableCodes: config.acceptableCodes,
+                            upstreamMode: upstreamMode
+                        )
+                    }
                     var request = baseRequest
                     request.timeoutInterval = Double(timeoutMs) / 1000
                     request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
@@ -320,6 +342,96 @@ public final class DownloadProber: @unchecked Sendable {
         }
     }
 
+    /// 单流（NW）：下载任务与截止时间竞速；到时取快照结算，不算失败。
+    private func downloadOneStreamNW(
+        ip: String, port: Int, domain: String, pathAndQuery: String, range: String,
+        byteCap: Int64, warmupEnd: Date, deadline: Date,
+        acceptableCodes: [Int], upstreamMode: String
+    ) async throws -> StreamDownloadDelegate.Outcome {
+        let state = NWDownloadState(
+            warmupEnd: warmupEnd, byteCap: byteCap,
+            acceptableCodes: acceptableCodes, upstreamMode: upstreamMode
+        )
+        return try await withThrowingTaskGroup(of: StreamDownloadDelegate.Outcome.self) { group in
+            group.addTask {
+                try await self.downloadNWOnce(
+                    ip: ip, port: port, domain: domain, pathAndQuery: pathAndQuery,
+                    range: range, state: state
+                )
+            }
+            group.addTask {
+                let seconds = max(0, deadline.timeIntervalSinceNow)
+                try await Task.sleep(for: .seconds(seconds))
+                return state.snapshot()
+            }
+            guard let first = try await group.next() else {
+                throw DownloadError.timeout
+            }
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// NW 单流下载：NWConnection + TLS（SNI=域名，不校验证书），手写 HTTP/1.1，
+    /// Range 分片，body 按块累计，预热后字节才计入速度。
+    /// chunked 响应不按帧拆 body：帧头只有每块几字节，相对 50MB 可忽略。
+    private func downloadNWOnce(
+        ip: String, port: Int, domain: String, pathAndQuery: String,
+        range: String, state: NWDownloadState
+    ) async throws -> StreamDownloadDelegate.Outcome {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+            throw DownloadError.invalidURL("port \(port)")
+        }
+        let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(
+            tlsOptions.securityProtocolOptions, .TLSv12
+        )
+        domain.withCString { cString in
+            sec_protocol_options_set_tls_server_name(
+                tlsOptions.securityProtocolOptions, cString
+            )
+        }
+        sec_protocol_options_set_verify_block(
+            tlsOptions.securityProtocolOptions,
+            { _, _, complete in complete(true) },
+            .main
+        )
+        let parameters = NWParameters(tls: tlsOptions)
+        let box = NWDownloadConnectionBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce<StreamDownloadDelegate.Outcome>(continuation)
+                state.setContinuation(once)
+                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: parameters)
+                box.store(connection)
+                connection.stateUpdateHandler = { connState in
+                    switch connState {
+                    case .ready:
+                        let request = "GET \(pathAndQuery) HTTP/1.1\r\nHost: \(domain)\r\nUser-Agent: \(self.userAgent)\r\nRange: \(range)\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                        connection.send(content: Data(request.utf8), completion: .contentProcessed { error in
+                            if let error {
+                                state.finish(throwing: DownloadError.invalidURL(error.localizedDescription))
+                                connection.cancel()
+                                return
+                            }
+                            state.receive(connection: connection)
+                        })
+                    case .failed(let error):
+                        state.finish(throwing: DownloadError.invalidURL(error.localizedDescription))
+                        connection.cancel()
+                    case .cancelled:
+                        state.finish(throwing: DownloadError.cancelled)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: .global(qos: .userInitiated))
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
     static func median(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return 0 }
         let sorted = values.sorted()
@@ -328,6 +440,170 @@ public final class DownloadProber: @unchecked Sendable {
             return sorted[middle]
         }
         return (sorted[middle - 1] + sorted[middle]) / 2
+    }
+}
+
+// MARK: - NW 单流下载状态
+
+/// NW 连接句柄盒：取消时可从 onCancel 闭包里取消连接（与 LatencyProber 同写法）。
+private final class NWDownloadConnectionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: NWConnection?
+
+    func store(_ connection: NWConnection) {
+        lock.lock()
+        self.connection = connection
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        let connection = self.connection
+        lock.unlock()
+        connection?.cancel()
+    }
+}
+
+/// NW 单流下载状态：攒头部、按块累计 body，预热后字节才计入速度；
+/// 到达 byteCap 或服务端关连接时结算。
+private final class NWDownloadState: @unchecked Sendable {
+    private let warmupEnd: Date
+    private let byteCap: Int64
+    private let acceptableCodes: Set<Int>
+    private let upstreamMode: String
+    private let lock = NSLock()
+    private var headerBuffer = Data()
+    private var headersParsed = false
+    private var status = 0
+    private var contentLength: Int64?
+    private var bodyBytes: Int64 = 0
+    private var bytesAfterWarmup: Int64 = 0
+    private var totalBytes: Int64 = 0
+    private var continuation: ResumeOnce<StreamDownloadDelegate.Outcome>?
+    private var finished = false
+
+    init(warmupEnd: Date, byteCap: Int64, acceptableCodes: [Int], upstreamMode: String) {
+        self.warmupEnd = warmupEnd
+        self.byteCap = byteCap
+        self.acceptableCodes = Set(acceptableCodes)
+        self.upstreamMode = upstreamMode
+    }
+
+    func setContinuation(_ once: ResumeOnce<StreamDownloadDelegate.Outcome>) {
+        lock.lock()
+        self.continuation = once
+        lock.unlock()
+    }
+
+    func snapshot() -> StreamDownloadDelegate.Outcome {
+        lock.lock()
+        defer { lock.unlock() }
+        return StreamDownloadDelegate.Outcome(
+            bytesAfterWarmup: bytesAfterWarmup, totalBytes: totalBytes,
+            status: status, upstreamMode: upstreamMode, finishedAt: Date()
+        )
+    }
+
+    private func currentOutcome() -> StreamDownloadDelegate.Outcome {
+        lock.lock()
+        defer { lock.unlock() }
+        return StreamDownloadDelegate.Outcome(
+            bytesAfterWarmup: bytesAfterWarmup, totalBytes: totalBytes,
+            status: status, upstreamMode: upstreamMode, finishedAt: Date()
+        )
+    }
+
+    func finish(returning value: StreamDownloadDelegate.Outcome) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let continuation = continuation
+        lock.unlock()
+        continuation?.resume(returning: value)
+    }
+
+    func finish(throwing error: Error) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let continuation = continuation
+        lock.unlock()
+        continuation?.resume(throwing: error)
+    }
+
+    func receive(connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let error {
+                self.finish(throwing: DownloadError.invalidURL(error.localizedDescription))
+                connection.cancel()
+                return
+            }
+            guard let data, !data.isEmpty else {
+                if isComplete { self.finish(returning: self.currentOutcome()) }
+                else { self.receive(connection: connection) }
+                return
+            }
+            // 先攒头部，头部完整后其余按 body 计。
+            var bodyChunk = data
+            lock.lock()
+            if !headersParsed {
+                headerBuffer.append(data)
+                if let headerEnd = headerBuffer.range(of: Data("\r\n\r\n".utf8)) {
+                    let headerText = String(data: headerBuffer[headerBuffer.startIndex..<headerEnd.lowerBound], encoding: .utf8) ?? ""
+                    let lines = headerText.components(separatedBy: "\r\n")
+                    let parts = lines.first?.split(separator: " ") ?? []
+                    status = parts.count >= 2 ? (Int(parts[1]) ?? 0) : 0
+                    for line in lines.dropFirst() {
+                        guard let colon = line.firstIndex(of: ":") else { continue }
+                        let key = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        if key == "content-length" {
+                            contentLength = Int64(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                        }
+                    }
+                    headersParsed = true
+                    bodyChunk = Data(headerBuffer[headerEnd.upperBound...])
+                    headerBuffer.removeAll()
+                } else {
+                    lock.unlock()
+                    if isComplete { self.finish(returning: self.currentOutcome()) }
+                    else { self.receive(connection: connection) }
+                    return
+                }
+            }
+            lock.unlock()
+            if !headersParsed {
+                // 头部还没完整，已在上面处理；走到这里说明头部刚解析完且无 body。
+                if isComplete { self.finish(returning: self.currentOutcome()) }
+                else { self.receive(connection: connection) }
+                return
+            }
+            if status != 206, !acceptableCodes.contains(status) {
+                self.finish(throwing: DownloadError.unacceptableStatus(status))
+                connection.cancel()
+                return
+            }
+            lock.lock()
+            bodyBytes += Int64(bodyChunk.count)
+            totalBytes += Int64(bodyChunk.count)
+            if Date() >= warmupEnd {
+                bytesAfterWarmup += Int64(bodyChunk.count)
+            }
+            let reachedCap = totalBytes >= byteCap
+                || (contentLength.map { bodyBytes >= $0 } ?? false)
+            lock.unlock()
+            if reachedCap {
+                self.finish(returning: self.currentOutcome())
+                connection.cancel()
+                return
+            }
+            if isComplete {
+                self.finish(returning: self.currentOutcome())
+                connection.cancel()
+                return
+            }
+            self.receive(connection: connection)
+        }
     }
 }
 
