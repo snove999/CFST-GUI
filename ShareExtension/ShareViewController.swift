@@ -10,6 +10,20 @@ import UniformTypeIdentifiers
 /// + 配置组；可访问组里优先用配置组，否则仅当恰有一个可访问组时用它。
 /// 未签名安装时 App Group 可能不生效，选不出可用组时在界面上显示
 /// 明确报错，不静默丢弃。本文件不引用主 App 的任何类型。
+/// 导入计数：loadItem 回调在任意线程执行，用锁保护。
+/// 放文件作用域（不嵌进 ShareViewController），避免继承 @MainActor 隔离。
+private final class ShareImportCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var importedValue = 0
+    private var failedValue = 0
+    func addImported() { lock.lock(); defer { lock.unlock() }; importedValue += 1 }
+    func addFailed() { lock.lock(); defer { lock.unlock() }; failedValue += 1 }
+    func snapshot() -> (imported: Int, failed: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (importedValue, failedValue)
+    }
+}
+
 final class ShareViewController: UIViewController {
 
     private let appGroupID = "group.com.ios.cfst-gui"
@@ -60,8 +74,7 @@ final class ShareViewController: UIViewController {
         }
 
         let group = DispatchGroup()
-        var importedCount = 0
-        var failedCount = 0
+        let counts = ShareImportCounts()
 
         for item in items {
             for provider in item.attachments ?? [] {
@@ -69,22 +82,23 @@ final class ShareViewController: UIViewController {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] data, _ in
                         defer { group.leave() }
-                        guard let self, let url = data as? URL else { failedCount += 1; return }
-                        if self.copyFile(at: url, to: inboxURL) { importedCount += 1 } else { failedCount += 1 }
+                        guard let self, let url = data as? URL else { counts.addFailed(); return }
+                        if self.copyFile(at: url, to: inboxURL) { counts.addImported() } else { counts.addFailed() }
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] data, _ in
                         defer { group.leave() }
-                        guard let self, let text = data as? String else { failedCount += 1; return }
-                        if self.saveText(text, to: inboxURL) { importedCount += 1 } else { failedCount += 1 }
+                        guard let self, let text = data as? String else { counts.addFailed(); return }
+                        if self.saveText(text, to: inboxURL) { counts.addImported() } else { counts.addFailed() }
                     }
                 }
             }
         }
 
         group.notify(queue: .main) { [weak self] in
-            self?.finish(message: "已导入 \(importedCount) 项" + (failedCount > 0 ? "，失败 \(failedCount) 项" : ""))
+            let (imported, failed) = counts.snapshot()
+            self?.finish(message: "已导入 \(imported) 项" + (failed > 0 ? "，失败 \(failed) 项" : ""))
         }
     }
 
@@ -140,7 +154,8 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func copyFile(at sourceURL: URL, to inboxURL: URL) -> Bool {
+    /// 纯文件操作，不碰 UI，标 nonisolated 供 loadItem 回调直接调用。
+    private nonisolated func copyFile(at sourceURL: URL, to inboxURL: URL) -> Bool {
         // 分享进来的文件 URL 可能是安全作用域资源，先进入作用域再复制。
         let needsScope = sourceURL.startAccessingSecurityScopedResource()
         defer { if needsScope { sourceURL.stopAccessingSecurityScopedResource() } }
@@ -156,7 +171,8 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func saveText(_ text: String, to inboxURL: URL) -> Bool {
+    /// 纯文件操作，不碰 UI，标 nonisolated 供 loadItem 回调直接调用。
+    private nonisolated func saveText(_ text: String, to inboxURL: URL) -> Bool {
         let fileName = "shared-\(Int(Date().timeIntervalSince1970)).txt"
         let destination = inboxURL.appendingPathComponent(fileName)
         do {

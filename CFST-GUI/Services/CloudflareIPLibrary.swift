@@ -264,7 +264,7 @@ public enum CloudflareIPLibraryStore {
                 let total = UInt64(1) << hostBits
                 let mask: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << hostBits)
                 let network = base & mask
-                var offset = UInt64.random(in: 0..<total)
+                let offset = UInt64.random(in: 0..<total)
                 // 主机位数 >= 2 时排除网络地址与广播地址；
                 // /31 用两个地址，/32 用唯一地址。
                 if hostBits >= 2, (offset == 0 || offset == total - 1) { continue }

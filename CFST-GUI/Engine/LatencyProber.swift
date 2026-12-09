@@ -670,7 +670,7 @@ private final class TTFBProbe: NSObject, URLSessionDataDelegate, @unchecked Send
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
-        var result = outcome
+        let result = outcome
         let bodyCopy = body
         lock.unlock()
         guard var result else {

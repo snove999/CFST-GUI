@@ -219,12 +219,14 @@ public actor DoHService {
                 var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 inet_ntop(AF_INET, &sin.sin_addr, &buffer, socklen_t(INET_ADDRSTRLEN))
-                ipv4.append(String(cString: buffer))
+                let bytes4 = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+                ipv4.append(String(decoding: bytes4, as: UTF8.self))
             } else if node.pointee.ai_family == AF_INET6, let addr {
                 var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
                 var sin6 = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
                 inet_ntop(AF_INET6, &sin6.sin6_addr, &buffer, socklen_t(INET6_ADDRSTRLEN))
-                ipv6.append(String(cString: buffer))
+                let bytes6 = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+                ipv6.append(String(decoding: bytes6, as: UTF8.self))
             }
             cursor = node.pointee.ai_next
         }

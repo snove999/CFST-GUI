@@ -329,7 +329,7 @@ public enum SourceParser {
         while index < totalCount {
             if isFull() { break }
             let value = network &+ UInt32(index)
-            addEntry(ip: ipv4String(value), port: port)
+            addEntry(ipv4String(value), port)
             index += 1
         }
         if index < totalCount, !isFull() {
@@ -490,7 +490,8 @@ public enum SourceParser {
                     nil, 0, NI_NUMERICHOST
                 )
                 if nameStatus == 0 {
-                    let ip = String(cString: buffer)
+                    let bytes = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+                    let ip = String(decoding: bytes, as: UTF8.self)
                     if seen.insert(ip).inserted { ips.append(ip) }
                 }
             }
