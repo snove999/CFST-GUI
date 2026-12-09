@@ -118,7 +118,7 @@ public func withProbeTimeout<T: Sendable>(
 
 // MARK: - 一次性恢复盒（NW 回调可能多线程触发）
 
-final class ResumeOnce<T>: @unchecked Sendable {
+final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var resumed = false
     private let continuation: CheckedContinuation<T, Error>

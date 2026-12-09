@@ -315,7 +315,7 @@ public final class SchedulerService: Sendable {
             using: nil
         ) { [weak self] task in
             guard let task = task as? BGAppRefreshTask else { return }
-            Task {
+            Task { @MainActor in
                 await self?.handleRefresh(task: task)
             }
         }
@@ -341,7 +341,7 @@ public final class SchedulerService: Sendable {
                 using: nil
             ) { [weak self] task in
                 guard let task = task as? BGAppRefreshTask else { return }
-                Task {
+                Task { @MainActor in
                     await self?.handleCanary(task: task, level: level)
                 }
             }
