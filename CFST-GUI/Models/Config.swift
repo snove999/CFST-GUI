@@ -8,17 +8,18 @@
 // - ProbeConfig 默认值来自上游 CFST-GUI 代码
 //   (internal/kernel/domain/probe/probecore/probe_config.go DefaultProbeConfig，
 //   config_snapshot.go DefaultConfigSnapshot)：strategy full、sourcePoolLimit 65536、
-//   sourceIPLimit 500、tcpPort 443、pingTimes 4、stage1 超时 1000ms、stage2 超时 1200ms、
-//   traceURL 由测速 URL 派生 /cdn-cgi/trace、导出文件 result.csv。
+//   sourceIPLimit 500、tcpPort 443、pingTimes 4、第 ① 步超时 1200ms、
+//   第 ② 步超时 1000ms、导出文件 result.csv。
 // - CFIPConfig 默认值来自 CFIP README / v2.2 发布说明（用户 2026-12-09 指定以 CFIP 为准）：
-//   domain 必填、delayMode 默认 w204、streams 1-16 默认 4、repeat 默认 1、threads 32、
-//   排序并发强制 1、8s/200MB、timeout 1000ms（真实路径 5000ms）、
-//   acceptableCodes [200,301,302,400,403,404]、speedMB 默认 50 上限 200、
+//   domain 必填、delayMode 默认 w204、streams 1-16 默认 1、repeat 默认 1、threads 8、
+//   5s/20MB、timeout 1000ms（真实路径 5000ms）、
+//   acceptableCodes [200,301,302,400,403,404]、speedMB 默认 10 上限 200、
 //   上游 gvt1 n=0/1/2 或 u=dl。
-// - 冲突处 CFIP 优先：下载时长 8s（上游为 4s）、单 IP 上限 200MB、流数默认 4
-//   （上游 download_get_concurrency 默认 1）。
-// - sourceHTTPTimeout=30：上游 source 解析域名查询单次超时 3s、累计预算 30s
-//   （domain/sourceparse/sourceparse.go DefaultResolveDuration）；此处 30 取累计预算。
+// - 用户默认值（2026-12-10 用户按实测截图指定）：下载时长 5s、单 IP 上限 20MB、
+//   流数 1、线程 8、每次拉取 10MB、最低速度 10 MB/s、允许无下载体。
+// - 域名解析预算（单次 3s、累计 30s、最多 1024 次查询）写死在 SourceParser，
+//   不进配置（原 sourceHTTPTimeout / traceURL / skipFirstLatencySample /
+//   sortingConcurrency 四个字段无人读取，2026-12-10 已删）。
 // - 范围变更 2（2026-12-09 16:27）：按最新范围，本文件只保留探测与导出配置，
 //   不含任何推送/解析服务类配置，不留占位。
 
@@ -80,8 +81,6 @@ public struct ProbeConfig: Codable, Sendable, Equatable {
     public var sourcePoolLimit: Int
     /// 单个输入源 IP 数量默认上限。上游 DefaultConfigSnapshotSourceIPLimit = 500。
     public var sourceIPLimit: Int
-    /// 输入源域名解析累计耗时预算（秒）。上游 DefaultResolveDuration = 30s。
-    public var sourceHTTPTimeout: Int
     /// 全局测速端口。上游 DefaultProbeConfig TCPPort = 443。
     public var tcpPort: Int
     /// TCP 发包次数。上游 DefaultProbeConfig PingTimes = 4。
@@ -90,73 +89,64 @@ public struct ProbeConfig: Codable, Sendable, Equatable {
     public var tcpConnectTimeoutMs: Int
     /// 追踪超时（毫秒）。上游 Stage2TimeoutMS = 1200。
     public var traceTimeoutMs: Int
-    /// 追踪 URL。上游默认由测速 URL 派生 /cdn-cgi/trace；此处固定为 Cloudflare 官方端点。
-    public var traceURL: String
     /// 延迟上限（毫秒），超过则 verdict = delayExceeded。上游 MaxDelayMS 默认 9999。
     public var maxDelayMs: Int
-    /// 最低下载速度（MB/s），低于则 verdict = speedInsufficient。上游 MinSpeedMB 默认 0（不过滤）。
+    /// 最低下载速度（MB/s），低于则 verdict = speedInsufficient。用户默认值 10。
     public var minSpeedMbps: Double
-    /// 延迟采样是否跳过第一次（TCP 首包常偏高）。上游 SkipFirstLatency = true。
-    public var skipFirstLatencySample: Bool
+    /// 绕过代理直连测速（用户 2026-12-10 指定，默认开）：测速连接忽略系统代理，
+    /// 且不走 .other 接口（VPN 的 utun 属 .other），直接用本机 Wi-Fi / 蜂窝出口。
+    /// 带属性默认值，旧保存配置缺此键时解码仍取 true，不丢其他设置。
+    public var bypassProxy: Bool = true
 
     public init(
         strategy: ProbeStrategy = .full,
         sourcePoolLimit: Int = 65536,
         sourceIPLimit: Int = 500,
-        sourceHTTPTimeout: Int = 30,
         tcpPort: Int = 443,
         pingTimes: Int = 4,
         tcpConnectTimeoutMs: Int = 1000,
         traceTimeoutMs: Int = 1200,
-        traceURL: String = "https://speed.cloudflare.com/cdn-cgi/trace",
         maxDelayMs: Int = 9999,
-        minSpeedMbps: Double = 0,
-        skipFirstLatencySample: Bool = true
+        minSpeedMbps: Double = 10.0,
+        bypassProxy: Bool = true
     ) {
         self.strategy = strategy
         self.sourcePoolLimit = sourcePoolLimit
         self.sourceIPLimit = sourceIPLimit
-        self.sourceHTTPTimeout = sourceHTTPTimeout
         self.tcpPort = tcpPort
         self.pingTimes = pingTimes
         self.tcpConnectTimeoutMs = tcpConnectTimeoutMs
         self.traceTimeoutMs = traceTimeoutMs
-        self.traceURL = traceURL
         self.maxDelayMs = maxDelayMs
         self.minSpeedMbps = minSpeedMbps
-        self.skipFirstLatencySample = skipFirstLatencySample
+        self.bypassProxy = bypassProxy
     }
 
     enum CodingKeys: String, CodingKey {
         case strategy
         case sourcePoolLimit = "source_pool_limit"
         case sourceIPLimit = "source_ip_limit"
-        case sourceHTTPTimeout = "source_http_timeout"
         case tcpPort = "tcp_port"
         case pingTimes = "ping_times"
         case tcpConnectTimeoutMs = "tcp_connect_timeout_ms"
         case traceTimeoutMs = "trace_timeout_ms"
-        case traceURL = "trace_url"
         case maxDelayMs = "max_delay_ms"
         case minSpeedMbps = "min_speed_mbps"
-        case skipFirstLatencySample = "skip_first_latency_sample"
+        case bypassProxy = "bypass_proxy"
     }
 
     /// 钳制越界值：端口 1-65536、次数 ≥1、超时 >0、池上限 >0。
+    /// pingTimes 上限 10，与设置界面步进器一致。
     public func normalized() -> ProbeConfig {
         var copy = self
         if copy.sourcePoolLimit <= 0 { copy.sourcePoolLimit = 65536 }
         if copy.sourceIPLimit <= 0 { copy.sourceIPLimit = 500 }
-        if copy.sourceHTTPTimeout <= 0 { copy.sourceHTTPTimeout = 30 }
         if copy.tcpPort <= 0 || copy.tcpPort > 65535 { copy.tcpPort = 443 }
-        if copy.pingTimes <= 0 { copy.pingTimes = 4 }
+        if copy.pingTimes <= 0 { copy.pingTimes = 4 } else if copy.pingTimes > 10 { copy.pingTimes = 10 }
         if copy.tcpConnectTimeoutMs <= 0 { copy.tcpConnectTimeoutMs = 1000 }
         if copy.traceTimeoutMs <= 0 { copy.traceTimeoutMs = 1200 }
         if copy.maxDelayMs <= 0 { copy.maxDelayMs = 9999 }
         if copy.minSpeedMbps < 0 { copy.minSpeedMbps = 0 }
-        if copy.traceURL.trimmingCharacters(in: .whitespaces).isEmpty {
-            copy.traceURL = "https://speed.cloudflare.com/cdn-cgi/trace"
-        }
         return copy
     }
 }
@@ -208,23 +198,21 @@ public enum CFIPUpstreamMode: String, Codable, Sendable, CaseIterable {
 }
 
 /// CFIP 测速配置。domain 必填（空 domain 时引擎拒绝运行）。
-/// 冲突处 CFIP 优先：downloadSeconds 8s（上游 4s）、maxMB 200MB、streams 默认 4（上游 1）。
+/// 用户默认值（2026-12-10）：downloadSeconds 5s、maxMB 20MB、streams 默认 1。
 public struct CFIPConfig: Codable, Sendable, Equatable {
     /// 待测域名（用户自有 Worker 域名），必填。空字符串视为未配置。
     public var domain: String
     /// 延迟测量模式，默认 w204。
     public var delayMode: CFIPDelayMode
-    /// 并发下载流数，1-16，默认 4。
+    /// 并发下载流数，1-16，默认 1。
     public var streams: Int
     /// 每个 IP 的重复测量次数，取中位数；默认 1。
     public var repeatCount: Int
-    /// 探测并发线程数，默认 32。
+    /// 探测并发线程数，默认 8。
     public var threads: Int
-    /// 排序并发，强制为 1（CFIP：排序模式线程数固定 1，串行排序）。
-    public var sortingConcurrency: Int
-    /// 每个 IP 的下载测量时长（秒），默认 8。CFIP 优先（上游为 4）。
+    /// 每个 IP 的下载测量时长（秒），默认 5。
     public var downloadSeconds: Int
-    /// 每个 IP 的下载字节上限（MB），默认 200。CFIP 优先。
+    /// 每个 IP 的下载字节上限（MB），默认 20。
     public var maxMB: Int
     /// 超时（毫秒），默认 1000。
     public var timeoutMs: Int
@@ -233,7 +221,7 @@ public struct CFIPConfig: Codable, Sendable, Equatable {
     public var realPathTimeoutMs: Int
     /// 可接受的 HTTP 状态码，默认 [200,301,302,400,403,404]。
     public var acceptableCodes: [Int]
-    /// /__speed 每次拉取的 MB 数，默认 50，上限 200（worker 端 mb=1-200）。
+    /// /__speed 每次拉取的 MB 数，默认 10，上限 200（worker 端 mb=1-200）。
     public var speedMB: Int
     /// /__speed 上游选择，默认 gvt1 n=0。
     public var upstream: CFIPUpstreamMode
@@ -245,21 +233,20 @@ public struct CFIPConfig: Codable, Sendable, Equatable {
     public var sortBy: ProbeSortOrder
 
     public init(
-        domain: String = "",
+        domain: String = "wks.snove.us.ci",
         delayMode: CFIPDelayMode = .w204,
-        streams: Int = 4,
+        streams: Int = 1,
         repeatCount: Int = 1,
-        threads: Int = 32,
-        sortingConcurrency: Int = 1,
-        downloadSeconds: Int = 8,
-        maxMB: Int = 200,
+        threads: Int = 8,
+        downloadSeconds: Int = 5,
+        maxMB: Int = 20,
         timeoutMs: Int = 1000,
         realPathTimeoutMs: Int = 5000,
         acceptableCodes: [Int] = [200, 301, 302, 400, 403, 404],
-        speedMB: Int = 50,
+        speedMB: Int = 10,
         upstream: CFIPUpstreamMode = .gvt1n0,
         speedToken: String? = nil,
-        allowNoDownloadBody: Bool = false,
+        allowNoDownloadBody: Bool = true,
         sortBy: ProbeSortOrder = .speed
     ) {
         self.domain = domain
@@ -267,7 +254,6 @@ public struct CFIPConfig: Codable, Sendable, Equatable {
         self.streams = streams
         self.repeatCount = repeatCount
         self.threads = threads
-        self.sortingConcurrency = sortingConcurrency
         self.downloadSeconds = downloadSeconds
         self.maxMB = maxMB
         self.timeoutMs = timeoutMs
@@ -286,7 +272,6 @@ public struct CFIPConfig: Codable, Sendable, Equatable {
         case streams
         case repeatCount = "repeat_count"
         case threads
-        case sortingConcurrency = "sorting_concurrency"
         case downloadSeconds = "download_seconds"
         case maxMB = "max_mb"
         case timeoutMs = "timeout_ms"
@@ -304,16 +289,15 @@ public struct CFIPConfig: Codable, Sendable, Equatable {
         SourceParser.isValidDomain(domain)
     }
 
-    /// 钳制越界值；sortingConcurrency 强制写回 1。
+    /// 钳制越界值。repeatCount 上限 5、threads 上限 64，与设置界面步进器一致。
     public func normalized() -> CFIPConfig {
         var copy = self
         copy.domain = domain.trimmingCharacters(in: .whitespaces).lowercased()
         copy.streams = min(16, max(1, streams))
-        if copy.repeatCount < 1 { copy.repeatCount = 1 }
-        if copy.threads < 1 { copy.threads = 32 }
-        copy.sortingConcurrency = 1
-        if copy.downloadSeconds < 1 { copy.downloadSeconds = 8 }
-        if copy.maxMB < 1 { copy.maxMB = 200 }
+        if copy.repeatCount < 1 { copy.repeatCount = 1 } else if copy.repeatCount > 5 { copy.repeatCount = 5 }
+        if copy.threads < 1 { copy.threads = 8 } else if copy.threads > 64 { copy.threads = 64 }
+        if copy.downloadSeconds < 1 { copy.downloadSeconds = 5 }
+        if copy.maxMB < 1 { copy.maxMB = 20 }
         if copy.timeoutMs <= 0 { copy.timeoutMs = 1000 }
         if copy.realPathTimeoutMs <= 0 { copy.realPathTimeoutMs = 5000 }
         if copy.acceptableCodes.isEmpty { copy.acceptableCodes = [200, 301, 302, 400, 403, 404] }

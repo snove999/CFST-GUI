@@ -80,8 +80,10 @@ struct SettingsView: View {
     /// 三级每日时间输入框文本（逗号分隔的 HH:mm）；提交时解析，合法才进 canary。
     @State private var level3DailyTimesText: String = ""
     @FocusState private var level3DailyTimesFocused: Bool
-    @State private var showL3PeakConfirm1 = false
-    @State private var showL3PeakConfirm2 = false
+    /// 晚高峰 L3 两次确认的阶段：0 无弹窗，1 第一次，2 第二次。
+    /// 只用一个 .alert：1→2 先关再隔一拍重开，避免两个 .alert 叠在同一
+    /// View 上、第二个弹不出来导致用户卡住（见 M28）。
+    @State private var l3PeakConfirmStage: Int = 0
     @State private var l3Running = false
     private let schedulerService = SchedulerService()
 
@@ -90,6 +92,9 @@ struct SettingsView: View {
     @State private var telegramBotToken: String = ""
     @State private var telegramChatID: String = ""
     @State private var telegramHasCredentials = false
+    /// 是否已给 DoH 测试域名赋过默认值：只赋一次，之后 .task 再跑也不重置
+    /// 用户已改的域名（见 M27）。
+    @State private var didInitDoHDomain = false
 
     // MARK: - GitHub 导出（仓库配置进 AppConfig.github，PAT 存 Keychain .githubPAT）
 
@@ -139,7 +144,6 @@ struct SettingsView: View {
                     networkSection
                     probeSection
                     cfipSection
-                    exportSection
                     githubSection
                     canarySection
                     notifySection
@@ -170,7 +174,10 @@ struct SettingsView: View {
     /// 启动加载：AppConfig 由 AppState.loadInitialState() 读入，本处不重复读；
     /// 金丝雀/WebDAV（UserDefaults）、Telegram/WebDAV 凭证存在性（Keychain）。
     private func loadAll() async {
-        dohDomain = Self.defaultDoHTestDomain
+        if !didInitDoHDomain {
+            dohDomain = Self.defaultDoHTestDomain
+            didInitDoHDomain = true
+        }
         canary = SchedulerService.loadCanaryConfig()
         level3DailyTimesText = canary.level3DailyTimes.joined(separator: ",")
         webdavURL = UserDefaults.standard.string(forKey: Self.webdavURLDefaultsKey) ?? ""
@@ -220,6 +227,9 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(AppTheme.secondaryText)
                 }
                 Text("DoH 端点固定为 dns.alidns.com（DoHService），A / AAAA 并行、IPv4 优先，失败回退系统 DNS。")
+                    .font(.caption).foregroundStyle(AppTheme.secondaryText)
+                Toggle("绕过代理直连测速", isOn: binding(\.probe.bypassProxy))
+                Text("开：测速连接忽略系统代理、不走 VPN 隧道，直接用本机 Wi-Fi / 蜂窝出口测；代理若开全量隧道可能仍绕不过，以实测为准。")
                     .font(.caption).foregroundStyle(AppTheme.secondaryText)
             }
         }
@@ -322,20 +332,6 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-            }
-        }
-    }
-
-    // MARK: - 导出（ExportConfig）
-
-    private var exportSection: some View {
-        CardView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("导出").font(.headline).foregroundStyle(AppTheme.primaryText)
-                TextField("导出文件名", text: binding(\.export.fileName))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder)
             }
         }
     }
@@ -470,17 +466,34 @@ struct SettingsView: View {
                     .disabled(l3Running || !canary.enabled)
             }
         }
-        .alert("晚高峰期间不建议跑 L3", isPresented: $showL3PeakConfirm1) {
-            Button("取消", role: .cancel) { }
-            Button("继续") { showL3PeakConfirm2 = true }
+        .alert(
+            l3PeakConfirmStage == 2 ? "再次确认" : "晚高峰期间不建议跑 L3",
+            isPresented: Binding(
+                get: { l3PeakConfirmStage != 0 },
+                set: { if !$0 { l3PeakConfirmStage = 0 } }
+            )
+        ) {
+            Button("取消", role: .cancel) { l3PeakConfirmStage = 0 }
+            if l3PeakConfirmStage == 1 {
+                Button("继续") {
+                    // 先关掉第一个弹窗，隔一拍再开第二个，
+                    // 保证两个弹窗不叠在一起（见 M28）。
+                    l3PeakConfirmStage = 0
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        l3PeakConfirmStage = 2
+                    }
+                }
+            } else {
+                Button("确认执行", role: .destructive) {
+                    l3PeakConfirmStage = 0
+                    runManualLevel3()
+                }
+            }
         } message: {
-            Text("现在是晚高峰期间（19:30–次日 01:00），不建议跑 L3 全量测速。全量测速会占用较长时间和较多流量。")
-        }
-        .alert("再次确认", isPresented: $showL3PeakConfirm2) {
-            Button("取消", role: .cancel) { }
-            Button("确认执行", role: .destructive) { runManualLevel3() }
-        } message: {
-            Text("请再次确认：晚高峰期间跑 L3 全量测速可能较慢、消耗较多流量，还可能影响你正在使用的网络。确定要执行吗？")
+            Text(l3PeakConfirmStage == 2
+                 ? "请再次确认：晚高峰期间跑 L3 全量测速可能较慢、消耗较多流量，还可能影响你正在使用的网络。确定要执行吗？"
+                 : "现在是晚高峰期间（19:30–次日 01:00），不建议跑 L3 全量测速。全量测速会占用较长时间和较多流量。")
         }
     }
 
@@ -563,7 +576,7 @@ struct SettingsView: View {
             let isPeak = CanaryPeakHours.isPeak(Date(), utcOffsetMinutes: canary.utcOffsetMinutes)
             await MainActor.run {
                 if isPeak {
-                    showL3PeakConfirm1 = true
+                    l3PeakConfirmStage = 1
                 } else {
                     runManualLevel3()
                 }
@@ -623,10 +636,16 @@ struct SettingsView: View {
     }
 
     /// TelegramService.sendTestMessage() 发一条“CFST-GUI 测试消息”，回显真实返回。
+    /// 只填了 Token / Chat ID 其中一个时拒绝测试：只存一半会丢掉另一半，
+    /// 测的还是旧凭证（见 B26）；都留空则测已保存的凭证。
     private func testTelegram() {
         Task {
             let token = telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
             let chatID = telegramChatID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if token.isEmpty != chatID.isEmpty {
+                await MainActor.run { statusMessage = "Token 与 Chat ID 需同时填写（或都留空沿用已保存的）" }
+                return
+            }
             if !token.isEmpty, !chatID.isEmpty {
                 _ = TelegramService.saveCredentials(token: token, chatID: chatID)
                 await MainActor.run { telegramHasCredentials = true }
@@ -770,7 +789,10 @@ struct SettingsView: View {
             do {
                 _ = try await WebDAVService.shared.testConnection(
                     baseURL: creds.baseURL, username: creds.username, password: creds.password)
-                await MainActor.run { statusMessage = "WebDAV 连接成功：\(creds.baseURL)" }
+                await MainActor.run {
+                    webdavPassword = ""
+                    statusMessage = "WebDAV 连接成功：\(creds.baseURL)"
+                }
             } catch {
                 await MainActor.run { statusMessage = "WebDAV 测试失败：\(error.localizedDescription)" }
             }
@@ -791,13 +813,19 @@ struct SettingsView: View {
                 try await WebDAVService.shared.backup(
                     localFileURL: localURL, remoteURL: remote,
                     username: creds.username, password: creds.password)
-                await MainActor.run { statusMessage = "WebDAV 备份成功：\(remote)" }
+                await MainActor.run {
+                    webdavPassword = ""
+                    statusMessage = "WebDAV 备份成功：\(remote)"
+                }
             } catch {
                 await MainActor.run { statusMessage = "WebDAV 备份失败：\(error.localizedDescription)" }
             }
         }
     }
 
+    /// WebDAV 还原：先下到临时文件、解析校验通过后再覆盖现用配置，
+    /// 垃圾文件不碰线上配置（见 B27）；成功后也刷新其他页可能过期
+    /// 的状态（历史条数，见 M6）。
     private func restoreFromWebDAV() {
         Task {
             guard let creds = webdavCredentials(), let remote = webdavRemoteFileURL else {
@@ -806,14 +834,28 @@ struct SettingsView: View {
             }
             persistWebDAVSettings()
             do {
-                let localURL = await ConfigStore.shared.configURL
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cfst-gui-config-restore-\(UUID().uuidString).json")
+                defer { try? FileManager.default.removeItem(at: tempURL) }
                 _ = try await WebDAVService.shared.restore(
-                    remoteURL: remote, localFileURL: localURL,
+                    remoteURL: remote, localFileURL: tempURL,
                     username: creds.username, password: creds.password)
+                let data = try Data(contentsOf: tempURL)
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                let envelope = try decoder.decode(ConfigSnapshotEnvelope<AppConfig>.self, from: data)
+                guard envelope.schemaVersion == ConfigSchema.version else {
+                    throw ConfigStoreError.malformed("schema_version 为 \(envelope.schemaVersion)")
+                }
+                let localURL = await ConfigStore.shared.configURL
+                try data.write(to: localURL, options: [.atomic])
                 let (snapshot, _) = try await ConfigStore.shared.loadTyped(AppConfig.self)
+                let count = await HistoryStore.shared.query().count
                 await MainActor.run {
                     appState.config = snapshot.normalized()
                     dohDomain = Self.defaultDoHTestDomain
+                    webdavPassword = ""
+                    historyCount = count
                     statusMessage = "WebDAV 还原成功，已重新加载配置"
                 }
             } catch {
@@ -837,7 +879,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
     }
 
     // MARK: - 诊断

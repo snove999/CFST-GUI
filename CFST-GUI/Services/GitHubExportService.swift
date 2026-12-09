@@ -105,11 +105,47 @@ public actor GitHubExportService {
 
     /// 取前 topN 条导出：调用方传已按质量排好序的完整 CSV 文本，
     /// 本函数只截断到 header + 前 topN 行，不重新排序。
+    /// 按逻辑行切分：字段里的 \n 被双引号包着（RFC 4180），不能按物理换行切。
     public static func topNCSV(_ csvText: String, topN: Int = defaultTopN) -> String {
-        let lines = csvText.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = logicalLines(csvText)
         guard let header = lines.first else { return csvText }
         let rows = lines.dropFirst().prefix(max(topN, 0))
         return ([header] + rows).joined(separator: "\n") + "\n"
+    }
+
+    /// 按 CSV 逻辑行切分：双引号内的换行属于字段内容，不切分；
+    /// 双引号翻倍（""）是转义引号，不改变引号状态。
+    private static func logicalLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        var current = ""
+        var inQuotes = false
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\"" {
+                if inQuotes, i + 1 < chars.count, chars[i + 1] == "\"" {
+                    current.append(ch)
+                    current.append(chars[i + 1])
+                    i += 2
+                    continue
+                }
+                inQuotes.toggle()
+                current.append(ch)
+                i += 1
+            } else if ch == "\n", !inQuotes {
+                lines.append(current)
+                current = ""
+                i += 1
+            } else if ch == "\r", !inQuotes {
+                i += 1
+            } else {
+                current.append(ch)
+                i += 1
+            }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
     }
 
     /// 共享的导出目标构造：ResultsView（手动导出）用它，
@@ -177,7 +213,8 @@ public actor GitHubExportService {
     }
 
     /// 已存在文件返回其 sha（用于 PUT 更新）；不存在返回 nil（走创建）。
-    /// 其他错误直接抛出，不吞掉。
+    /// 其他错误直接抛出，不吞掉。200 但解析不出文件对象（如路径是目录，
+    /// 返回的是数组）也抛错：此时若按 nil 走创建，PUT 会因缺 sha 报 422。
     private func existingFileSHA(url: URL, token: String, branch: String) async throws -> String? {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "ref", value: branch)]
@@ -197,7 +234,16 @@ public actor GitHubExportService {
             throw GitHubExportError.httpError(http.statusCode, shortBody(data))
         }
         struct GetResponse: Decodable { var sha: String? }
-        return try? JSONDecoder().decode(GetResponse.self, from: data).sha
+        let decoded: GetResponse
+        do {
+            decoded = try JSONDecoder().decode(GetResponse.self, from: data)
+        } catch {
+            throw GitHubExportError.apiError("GitHub 返回的文件信息无法解析：\(error.localizedDescription)")
+        }
+        guard let sha = decoded.sha, !sha.isEmpty else {
+            throw GitHubExportError.apiError("GitHub 返回的文件信息缺少 sha")
+        }
+        return sha
     }
 
     private func shortBody(_ data: Data) -> String {

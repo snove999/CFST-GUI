@@ -91,6 +91,19 @@ final class ShareViewController: UIViewController {
                         guard let self, let text = data as? String else { counts.addFailed(); return }
                         if self.saveText(text, to: inboxURL) { counts.addImported() } else { counts.addFailed() }
                     }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                    // plist 声明了 NSExtensionActivationSupportsWebURLWithMaxCount=1，
+                    // 分享网页链接时会走到这里；之前没有任何分支接它，整轮
+                    // 以“已导入 0 项”收场。链接本身不是 IP 清单，下载它超出
+                    // 扩展的职责：只把 URL 存成文本文件交给主 App，
+                    // 主 App 按文本解析（无 ip:port 时报“提取 0 条”），
+                    // 至少不静默丢弃。
+                    group.enter()
+                    provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { [weak self] data, _ in
+                        defer { group.leave() }
+                        guard let self, let url = data as? URL else { counts.addFailed(); return }
+                        if self.saveText(url.absoluteString, to: inboxURL) { counts.addImported() } else { counts.addFailed() }
+                    }
                 }
             }
         }
@@ -126,6 +139,13 @@ final class ShareViewController: UIViewController {
     /// （appGroupID，只是候选之一，不优先）；排好序后取第一个可访问的组，
     /// 与主 App 用同一条规则。选不出时抛 noAccessibleAppGroup。本函数是唯一调用
     /// containerURL(forSecurityApplicationGroupIdentifier:) 的地方。
+    ///
+    /// 同步约定（L10）：这条规则在主 App 的 SharedContainerService.resolveContainer
+    /// 里有一份逐字相同的实现。抽成共享文件需要把同一个文件加进两个 target
+    /// 的编译源，那要改 project.pbxproj（当前工作不允许），所以两份代码
+    /// 必须手动保持同步：改候选顺序、排序或可访问判断时，两边一起改。
+    /// 配置组名见两边的 appGroupID / configuredGroup（当前都是
+    /// group.06889f83758db2d2.1）。
     private func resolveContainer() throws -> (group: String, url: URL) {
         var candidates = provisionGroups()
         if !candidates.contains(appGroupID) {
@@ -151,25 +171,34 @@ final class ShareViewController: UIViewController {
     }
 
     /// 纯文件操作，不碰 UI，标 nonisolated 供 loadItem 回调直接调用。
+    /// 原子写入：先拷到同目录的临时文件，再 rename 到目标名；
+    /// 目标名带 UUID，同名文件、同秒多次分享都不会互相覆盖
+    ///（之前是先删同名文件再拷，非原子且会丢数据）。
     private nonisolated func copyFile(at sourceURL: URL, to inboxURL: URL) -> Bool {
         // 分享进来的文件 URL 可能是安全作用域资源，先进入作用域再复制。
         let needsScope = sourceURL.startAccessingSecurityScopedResource()
         defer { if needsScope { sourceURL.stopAccessingSecurityScopedResource() } }
-        let destination = inboxURL.appendingPathComponent(sourceURL.lastPathComponent)
+        let base = sourceURL.deletingPathExtension().lastPathComponent
+        let ext = sourceURL.pathExtension
+        let uniqueName = ext.isEmpty
+            ? "\(base)-\(UUID().uuidString)"
+            : "\(base)-\(UUID().uuidString).\(ext)"
+        let tempURL = inboxURL.appendingPathComponent(".\(uniqueName).tmp")
+        let destination = inboxURL.appendingPathComponent(uniqueName)
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            try FileManager.default.copyItem(at: sourceURL, to: tempURL)
+            try FileManager.default.moveItem(at: tempURL, to: destination)
             return true
         } catch {
+            try? FileManager.default.removeItem(at: tempURL)
             return false
         }
     }
 
     /// 纯文件操作，不碰 UI，标 nonisolated 供 loadItem 回调直接调用。
+    /// 文件名用 UUID：秒级时间戳在同一次分享多条文本时会撞名覆盖。
     private nonisolated func saveText(_ text: String, to inboxURL: URL) -> Bool {
-        let fileName = "shared-\(Int(Date().timeIntervalSince1970)).txt"
+        let fileName = "shared-\(UUID().uuidString).txt"
         let destination = inboxURL.appendingPathComponent(fileName)
         do {
             try text.write(to: destination, atomically: true, encoding: .utf8)

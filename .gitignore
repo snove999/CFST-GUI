@@ -1,0 +1,7 @@
+# 构建产物与生成中间件，不进仓库
+builds/
+icon-work/
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+.DS_Store

@@ -33,10 +33,13 @@ public enum TelegramService {
         token() != nil && chatID() != nil
     }
 
+    /// 保存两个凭证：两个都写，任一失败返回 false（不短路，
+    /// 否则第一个失败时第二个永远写不上，留下半份凭证）。
     @discardableResult
     public static func saveCredentials(token: String, chatID: String) -> Bool {
-        KeychainService.save(token, for: .telegramBotToken)
-            && KeychainService.save(chatID, for: .telegramChatID)
+        let tokenOK = KeychainService.save(token, for: .telegramBotToken)
+        let chatOK = KeychainService.save(chatID, for: .telegramChatID)
+        return tokenOK && chatOK
     }
 
     @discardableResult
@@ -53,8 +56,8 @@ public enum TelegramService {
     }
 
     /// 发送一条文本消息，成功返回真实 message_id。
-    @discardableResult
-    public static func sendMessage(_ text: String) async throws -> Int {
+    /// 只供 sendTestMessage 用，不对外公开（全工程无其他调用方）。
+    private static func sendMessage(_ text: String) async throws -> Int {
         guard let token = token(), let chatID = chatID(),
               let url = URL(string: "https://api.telegram.org/bot\(token)/sendMessage") else {
             throw TelegramServiceError.missingCredentials

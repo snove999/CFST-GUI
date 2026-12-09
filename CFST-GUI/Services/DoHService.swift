@@ -58,19 +58,29 @@ public actor DoHService {
     }
 
     /// 查域名：A 与 AAAA 并行查询，IPv4 优先返回。
-    /// DoH 整体失败时回退系统 DNS（getaddrinfo）；回退也失败才抛错。
+    /// 一类成功、一类失败时保留成功的那类，不整体丢掉；
+    /// 两类都失败时回退系统 DNS（getaddrinfo）；回退也失败才抛错。
     public func resolve(hostname: String) async throws -> DoHResult {
         let name = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 253 else { throw DoHError.invalidHostname }
+        guard !name.isEmpty, name.count <= 253,
+              name.unicodeScalars.allSatisfy({ $0.isASCII }),
+              name.split(separator: ".").allSatisfy({ !$0.isEmpty && $0.utf8.count <= 63 })
+        else { throw DoHError.invalidHostname }
         do {
             async let v4 = query(hostname: name, type: .a)
             async let v6 = query(hostname: name, type: .aaaa)
-            let (ipv4, ipv6) = try await (v4, v6)
-            guard !ipv4.isEmpty || !ipv6.isEmpty else { throw DoHError.noAnswer }
+            var ipv4: [String] = []
+            var ipv6: [String] = []
+            var lastError: Error?
+            do { ipv4 = try await v4 } catch { lastError = error }
+            do { ipv6 = try await v6 } catch { lastError = error }
+            guard !ipv4.isEmpty || !ipv6.isEmpty else {
+                throw lastError ?? DoHError.noAnswer
+            }
             return DoHResult(hostname: name, ipv4: ipv4, ipv6: ipv6, fellBackToSystemDNS: false)
         } catch {
             // 失败回退系统 DNS。
-            let fallback = systemResolve(hostname: name)
+            let fallback = await systemResolve(hostname: name)
             guard !fallback.ipv4.isEmpty || !fallback.ipv6.isEmpty else { throw error }
             return DoHResult(
                 hostname: name, ipv4: fallback.ipv4, ipv6: fallback.ipv6,
@@ -81,18 +91,24 @@ public actor DoHService {
 
     /// 单类型 DoH 查询（DNS wire format over HTTPS）。
     public func query(hostname: String, type: DNSRecordType) async throws -> [String] {
-        let queryData = buildQuery(hostname: hostname, type: type)
+        let (queryData, queryID) = buildQuery(hostname: hostname, type: type)
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "POST"
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
         request.setValue("application/dns-message", forHTTPHeaderField: "Accept")
         request.httpBody = queryData
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw DoHError.timeout
+        }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw DoHError.badResponse("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
         guard data.count <= Self.maxResponseBytes else { throw DoHError.responseTooLarge }
-        return try parseAnswers(data, expectedType: type)
+        return try parseAnswers(data, expectedType: type, expectedID: queryID)
     }
 
     // MARK: - DNS wire format（最小实现：header + 1 question + A/AAAA answer）
@@ -102,36 +118,43 @@ public actor DoHService {
         case aaaa = 28
     }
 
-    private func buildQuery(hostname: String, type: DNSRecordType) -> Data {
+    /// 构造查询报文，返回（报文，随机 ID）。标签长度按 UTF-8 字节数写，
+    /// 不是字符数；调用方已保证域名全 ASCII、每段 1-63 字节。
+    private func buildQuery(hostname: String, type: DNSRecordType) -> (Data, UInt16) {
         var data = Data()
         func u16(_ v: UInt16) {
             var v = v.bigEndian
             data.append(Data(bytes: &v, count: 2))
         }
-        u16(UInt16.random(in: 1...UInt16.max)) // ID
+        let queryID = UInt16.random(in: 1...UInt16.max)
+        u16(queryID)                           // ID
         u16(0x0100)                            // flags：RD
         u16(1)                                 // QDCOUNT
         u16(0); u16(0); u16(0)                 // AN/NS/ARCOUNT
         for label in hostname.split(separator: ".") {
-            data.append(UInt8(label.count))
-            data.append(Data(label.utf8))
+            let bytes = Data(label.utf8)
+            data.append(UInt8(bytes.count))
+            data.append(bytes)
         }
         data.append(0)                         // 根标签
         u16(type.rawValue)                     // QTYPE
         u16(1)                                 // QCLASS IN
-        return data
+        return (data, queryID)
     }
 
-    private func parseAnswers(_ data: Data, expectedType: DNSRecordType) throws -> [String] {
+    private func parseAnswers(_ data: Data, expectedType: DNSRecordType, expectedID: UInt16) throws -> [String] {
         guard data.count >= 12 else { throw DoHError.badResponse("响应过短") }
         let bytes = [UInt8](data)
         func u16(_ offset: Int) -> UInt16 {
             (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
         }
-        func u32(_ offset: Int) -> UInt32 {
-            (UInt32(bytes[offset]) << 24) | (UInt32(bytes[offset + 1]) << 16)
-                | (UInt32(bytes[offset + 2]) << 8) | UInt32(bytes[offset + 3])
-        }
+        // 响应头校验：ID 必须是我们发出去的那个，TC（截断）位不能置位，
+        // RCODE 非 0 说明服务器拒绝/无此域名，都不算有效答案。
+        guard u16(0) == expectedID else { throw DoHError.badResponse("响应 ID 不匹配") }
+        let flags = u16(2)
+        guard flags & 0x0200 == 0 else { throw DoHError.badResponse("响应被截断（TC)") }
+        let rcode = flags & 0x000F
+        guard rcode == 0 else { throw DoHError.badResponse("服务器返回 RCODE \(rcode)") }
         let qdCount = Int(u16(4))
         let anCount = Int(u16(6))
         var offset = 12
@@ -165,11 +188,21 @@ public actor DoHService {
     }
 
     /// 跳过 DNS 名字（含压缩指针 0xC0），返回名字后的偏移。
+    /// 指针成环时抛错：已访问位置集合 + 步数上限，畸形响应不能无限循环。
     private func skipName(_ bytes: [UInt8], _ offset: Int) throws -> Int {
         var pos = offset
         var jumped = false
         var end = offset
+        var visited = Set<Int>()
+        var steps = 0
         while pos < bytes.count {
+            guard visited.insert(pos).inserted else {
+                throw DoHError.badResponse("压缩指针成环")
+            }
+            steps += 1
+            guard steps <= bytes.count + 1 else {
+                throw DoHError.badResponse("名字过长")
+            }
             let length = Int(bytes[pos])
             if length == 0 {
                 if !jumped { end = pos + 1 }
@@ -200,7 +233,13 @@ public actor DoHService {
 
     // MARK: - 系统 DNS 回退（getaddrinfo）
 
-    private func systemResolve(hostname: String) -> (ipv4: [String], ipv6: [String]) {
+    /// 系统 DNS 回退：getaddrinfo 是阻塞调用，放 detached 任务里跑，
+    /// 不占 actor 的执行器，免得一个慢查询堵住后续 DoH 调用。
+    private func systemResolve(hostname: String) async -> (ipv4: [String], ipv6: [String]) {
+        await Task.detached { Self.systemResolveSync(hostname: hostname) }.value
+    }
+
+    private static func systemResolveSync(hostname: String) -> (ipv4: [String], ipv6: [String]) {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM

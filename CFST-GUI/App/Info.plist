@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<!-- 分享导入后跳回主 App 用的 URL Scheme：Share Extension 用
 	     cfstgui://share-import 打开主 App；主 App 无此 Scheme 时扩展
 	     无法跳回，只能回到分享来源 App。 -->

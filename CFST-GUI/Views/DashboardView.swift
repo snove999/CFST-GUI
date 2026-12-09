@@ -43,18 +43,34 @@ struct DashboardView: View {
 
     @State private var domainError: String? = nil
     @State private var speedMode: SpeedTestMode = .auto
+    /// 切到内置静态源之前的上游：切回时恢复它（见 B9）。
+    @State private var previousUpstream: CFIPUpstreamMode? = nil
     @State private var advancedExpanded: Bool = false
 
-    // 高级折叠：可接受状态码（文本解析后写 config.cfip.acceptableCodes）。
+    // 高级折叠：可接受状态码（本地编辑，提交/失焦时才写 config.cfip.acceptableCodes）。
     @State private var acceptableCodes: String = ""
     @State private var acceptableCodesError: String? = nil
+    @FocusState private var acceptableCodesFocused: Bool
 
-    /// 域名输入框直接绑定 config.cfip.domain：初始值即配置值，改动即写回。
+    /// 域名输入框直接绑定 config.cfip.domain：初始值即配置值，改动即写回并保存。
     private var domainBinding: Binding<String> {
         Binding(
             get: { appState.config.cfip.domain },
-            set: { appState.config.cfip.domain = $0 }
+            set: {
+                appState.config.cfip.domain = $0
+                Task { await appState.saveConfig() }
+            }
         )
+    }
+
+    /// 从配置同步测速方式：上游是 .dl 即内置静态源，否则保持当前选择
+    /// （realPath 与 auto 行为相同，只纠正不一致的状态，不乱改用户选择）。
+    private func syncSpeedModeFromConfig() {
+        if appState.config.cfip.upstream == .dl {
+            speedMode = .builtinStatic
+        } else if speedMode == .builtinStatic {
+            speedMode = .auto
+        }
     }
 
     var body: some View {
@@ -79,10 +95,15 @@ struct DashboardView: View {
             }
         }
         .onAppear {
-            if acceptableCodes.isEmpty {
-                acceptableCodes = appState.config.cfip.acceptableCodes
-                    .map(String.init).joined(separator: ",")
-            }
+            // 每次出现都从配置重同步本地镜像：WebDAV 还原 / Settings 改动后
+            // 不留过期值（见 M6）。
+            acceptableCodes = appState.config.cfip.acceptableCodes
+                .map(String.init).joined(separator: ",")
+            syncSpeedModeFromConfig()
+        }
+        .onChange(of: appState.config.cfip.upstream) { _, _ in
+            // Settings 改了上游时同步测速方式；本页自己切上游时映射是幂等的。
+            syncSpeedModeFromConfig()
         }
     }
 
@@ -125,8 +146,17 @@ struct DashboardView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: speedMode) { _, newMode in
-                    newMode.apply(to: &appState.config)
+                .onChange(of: speedMode) { oldMode, newMode in
+                    // 切到内置静态源：记下当前上游再置 .dl；切回时恢复记下的上游
+                    // （若期间上游已被别处改掉，就不恢复，避免覆盖别人的改动）。
+                    // 改动即保存（见 B10）。
+                    if newMode == .builtinStatic {
+                        previousUpstream = appState.config.cfip.upstream
+                        appState.config.cfip.upstream = .dl
+                    } else if oldMode == .builtinStatic, appState.config.cfip.upstream == .dl {
+                        appState.config.cfip.upstream = previousUpstream ?? .gvt1n0
+                    }
+                    Task { await appState.saveConfig() }
                 }
                 Text(speedMode.description)
                     .font(.caption)
@@ -187,7 +217,9 @@ struct DashboardView: View {
                 HStack {
                     Text("测速进度").font(.headline).foregroundStyle(AppTheme.primaryText)
                     Spacer()
-                    Text("\(appState.results.count) / \(appState.summary.total)")
+                    // 总数取 .progress 事件带来的 progressTotal（summary.total
+                    // 只在完成时才置好，进行中会显示 "N / 0"，见 B8）。
+                    Text("\(appState.results.count) / \(appState.progressTotal > 0 ? appState.progressTotal : appState.summary.total)")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryText)
                 }
@@ -309,8 +341,10 @@ struct DashboardView: View {
                         .foregroundStyle(AppTheme.secondaryText)
                     TextField("可接受状态码（逗号分隔）", text: $acceptableCodes)
                         .textFieldStyle(.roundedBorder)
-                        .onChange(of: acceptableCodes) { _, newValue in
-                            applyAcceptableCodes(newValue)
+                        .focused($acceptableCodesFocused)
+                        .onSubmit { commitAcceptableCodes() }
+                        .onChange(of: acceptableCodesFocused) { _, focused in
+                            if !focused { commitAcceptableCodes() }
                         }
                     if let acceptableCodesError {
                         Text(acceptableCodesError)
@@ -324,17 +358,26 @@ struct DashboardView: View {
         }
     }
 
-    /// 解析可接受状态码文本并写回 config.cfip.acceptableCodes；
-    /// 解析失败显示错误，不静默丢弃。
-    private func applyAcceptableCodes(_ text: String) {
+    /// 提交可接受状态码：只在回车 / 失焦时写回配置，输入中不写半成品
+    /// （见 M5）；清空视为放弃本次编辑，恢复当前配置值，不报错。
+    private func commitAcceptableCodes() {
+        let text = acceptableCodes.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty {
+            acceptableCodesError = nil
+            acceptableCodes = appState.config.cfip.acceptableCodes
+                .map(String.init).joined(separator: ",")
+            return
+        }
         let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let codes = parts.compactMap { Int($0) }
-        guard !parts.isEmpty, codes.count == parts.count else {
+        guard codes.count == parts.count else {
             acceptableCodesError = "解析失败：仅支持逗号分隔的数字，例如 200,301,302"
             return
         }
         acceptableCodesError = nil
+        acceptableCodes = codes.map(String.init).joined(separator: ",")
         appState.config.cfip.acceptableCodes = codes
+        Task { await appState.saveConfig() }
     }
 }
 

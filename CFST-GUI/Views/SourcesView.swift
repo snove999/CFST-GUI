@@ -33,6 +33,9 @@ struct SourcesView: View {
     @State private var profileNameDraft: String = ""
     @State private var showProfileImportPicker: Bool = false
     @State private var didLoadProfiles: Bool = false
+    /// 过滤控件是否已从活动 Profile 同步过一次：启动时 Profiles 可能晚于
+    /// Sources 出现，首轮没同步到就等档案到了再补一次（见 L1）。
+    @State private var didSyncFilters: Bool = false
 
     // COLO 过滤与 IP 模式（绑定到当前活动 Profile，见 applyFilterSettings）。
     @State private var coloEnabled: Bool = false
@@ -78,14 +81,16 @@ struct SourcesView: View {
         }
         .sheet(isPresented: $showDocumentPicker) {
             DocumentPickerBridge(
-                allowedContentTypes: [.plainText],
+                // .txt / .csv / 无后缀文件都接受：.data 兜底无后缀文件，
+                // 读到非 UTF-8 文本时 importSourceFile 会报错（见 M25）。
+                allowedContentTypes: [.plainText, .commaSeparatedText, .data],
                 onPick: { url in importSourceFile(url) },
                 onCancel: { }
             )
         }
         .sheet(isPresented: $showProfileImportPicker) {
             DocumentPickerBridge(
-                allowedContentTypes: [.plainText],
+                allowedContentTypes: [.plainText, .commaSeparatedText, .data],
                 onPick: { url in importProfileFile(url) },
                 onCancel: { }
             )
@@ -97,7 +102,16 @@ struct SourcesView: View {
             // 此处不再从磁盘补读，只同步过滤控件。
             if let active = appState.profiles.first(where: { $0.id == appState.activeProfileID }) {
                 syncFilterControls(from: active)
+                didSyncFilters = true
             }
+        }
+        .onChange(of: appState.profiles) { _, _ in
+            // 档案晚于本页出现：首轮没同步到过滤控件，等档案到了补一次；
+            // 同步过就不再动，避免覆盖用户刚改的控件值。
+            guard !didSyncFilters,
+                  let active = appState.profiles.first(where: { $0.id == appState.activeProfileID }) else { return }
+            syncFilterControls(from: active)
+            didSyncFilters = true
         }
         .onChange(of: appState.entries) { _, _ in syncActiveProfileSources() }
         .onChange(of: appState.lastShareImportSummary) { _, new in
@@ -166,7 +180,10 @@ struct SourcesView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondaryText)
                     if !appState.entries.isEmpty {
-                        Button("清空") { appState.entries.removeAll() }
+                        Button("清空") {
+                            appState.entries.removeAll()
+                            pickedFileName = nil
+                        }
                             .buttonStyle(.bordered)
                             .tint(AppTheme.accentEnd)
                     }
@@ -203,10 +220,15 @@ struct SourcesView: View {
     }
 
     /// 合并新条目（按 ip + 生效端口去重），返回实际追加数。
+    /// 去重同时看已存在条目和本批前面已收的条目（见 B16）。
     @discardableResult
     private func appendEntries(_ new: [SourceEntry]) -> Int {
-        let existing = Set(appState.entries.map { $0.dedupKey(defaultPort: tcpPort) })
-        let fresh = new.filter { !existing.contains($0.dedupKey(defaultPort: tcpPort)) }
+        var seen = Set(appState.entries.map { $0.dedupKey(defaultPort: tcpPort) })
+        var fresh: [SourceEntry] = []
+        for entry in new {
+            let key = entry.dedupKey(defaultPort: tcpPort)
+            if seen.insert(key).inserted { fresh.append(entry) }
+        }
         appState.entries.append(contentsOf: fresh)
         return fresh.count
     }
@@ -295,6 +317,7 @@ struct SourcesView: View {
             let added = appendEntries(result.valid)
             statusMessage = parseSummary(result, added: added)
             urlText = ""
+            pickedFileName = nil
         }
     }
 
@@ -305,6 +328,7 @@ struct SourcesView: View {
             let result = await SourceParser.parse(text, defaultPort: tcpPort, origin: "manual")
             let added = appendEntries(result.valid)
             statusMessage = parseSummary(result, added: added)
+            pickedFileName = nil
             if added > 0 { manualText = "" }
         }
     }
@@ -411,13 +435,18 @@ struct SourcesView: View {
     }
 
     private func deleteProfile(_ profile: SourceProfile) {
+        let wasActive = appState.activeProfileID == profile.id
         appState.profiles.removeAll { $0.id == profile.id }
-        if appState.activeProfileID == profile.id {
+        if wasActive {
             appState.activeProfileID = nil
             persistActiveProfileID()
         }
         persistProfiles()
-        statusMessage = "已删除 Profile「\(profile.name)」。"
+        // 删的是活动档案：源列表保留在界面上，但已无关联档案，
+        // 之后修改不再自动保存——后果写进提示，不静默丢关联（见 B18）。
+        statusMessage = wasActive
+            ? "已删除活动 Profile「\(profile.name)」。源列表保留在界面上，但已无关联档案，之后修改不再自动保存；点“保存当前源为 Profile”可重新关联。"
+            : "已删除 Profile「\(profile.name)」。"
     }
 
     /// 导入文件解析后新建 Profile：文件名（去扩展名）作档案名，解析结果为其 sources。
@@ -430,12 +459,19 @@ struct SourcesView: View {
             }
             let result = await SourceParser.parse(text, defaultPort: tcpPort, origin: "file")
             let name = url.deletingPathExtension().lastPathComponent
+            // 批内先去重再存档：报的数是实际存入数，不再是解析数（见 B17）。
+            var seenKeys = Set<String>()
+            var deduped: [SourceEntry] = []
+            for entry in result.valid {
+                let key = entry.dedupKey(defaultPort: tcpPort)
+                if seenKeys.insert(key).inserted { deduped.append(entry) }
+            }
             let profile = SourceProfile(
                 name: name.isEmpty ? "导入的 Profile" : name,
                 ipMode: ipMode,
                 coloFilter: currentFilter(),
                 coloFilterMode: coloMode,
-                sources: result.valid
+                sources: deduped
             )
             appState.profiles.append(profile)
             appState.activeProfileID = profile.id
@@ -443,7 +479,7 @@ struct SourcesView: View {
             appState.entries = profile.sources
             syncFilterControls(from: profile)
             persistProfiles()
-            statusMessage = "已从 \(url.lastPathComponent) 导入 Profile「\(profile.name)」：\(parseSummary(result, added: result.valid.count))"
+            statusMessage = "已从 \(url.lastPathComponent) 导入 Profile「\(profile.name)」：\(parseSummary(result, added: deduped.count))"
         }
     }
 
@@ -568,6 +604,7 @@ struct SourcesView: View {
         var message = "已从 \(selectedLibrary.displayName) 生成 \(sample.entries.count) 个 IP，追加 \(added) 条到源列表"
         if let note = sample.note { message += "；\(note)" }
         statusMessage = message
+        pickedFileName = nil
     }
 }
 

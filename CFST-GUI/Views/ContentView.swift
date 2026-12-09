@@ -46,6 +46,8 @@ final class AppState: ObservableObject {
     @Published var taskState: ProbeTaskState = .idle
     @Published var isRunning: Bool = false
     @Published var progress: Double = 0 // 0...1
+    /// .progress 事件带来的本轮总数（summary.total 只在完成时才置好，见 B8）。
+    @Published var progressTotal: Int = 0
     @Published var activity: [ActivityEntry] = []
     @Published var averageSpeedMbps: Double? = nil
     @Published var currentSpeedMbps: Double? = nil
@@ -59,6 +61,12 @@ final class AppState: ObservableObject {
     private let engine = ProbeEngine()
     private var consumeTask: Task<Void, Never>?
     private var isImportingShareFiles = false
+    /// 启动加载进行中（loadInitialState ①–③ 步）：此期间 scenePhase 的
+    /// 前台导入必须跳过，等 loadInitialState 自己在最后一步做导入（见 B1）。
+    private(set) var isLoadingInitialState = false
+    /// 已导入但删不掉的分享文件（相对路径）：只记一次，下次启动前不再重复处理，
+    /// 避免每次回到前台都重新导入一遍（见 M1）。
+    private var failedConsumePaths: Set<String> = []
 
     // MARK: - 后台任务（通用后台刷新 + 金丝雀 L1/L2/L3）
 
@@ -152,6 +160,11 @@ final class AppState: ObservableObject {
     /// isRunning 时直接返回，不重复启动。
     func startProbe(domain: String) async {
         guard !isRunning else { return }
+        guard !entries.isEmpty else {
+            statusMessage = "没有可测的 IP，请先在 Sources 导入"
+            appendActivity(title: "测速未开始", detail: "源列表为空")
+            return
+        }
         let trimmed = domain.trimmingCharacters(in: .whitespaces)
         config.cfip.domain = trimmed
         await saveConfig()
@@ -159,6 +172,7 @@ final class AppState: ObservableObject {
         taskState = .running
         isRunning = true
         progress = 0
+        progressTotal = 0
         results = []
         summary = ProbeSummary()
         averageSpeedMbps = nil
@@ -209,6 +223,7 @@ final class AppState: ObservableObject {
     }
 
     /// 单地址重测：调 engine.rerunSingle，用新行替换 results 里同 address 的行并更新 summary。
+    /// 重排用 config.cfip.sortBy，与引擎完成路径的排序一致（见 B11）。
     func retestRow(_ row: ProbeRow) async {
         do {
             let newRow = try await engine.rerunSingle(address: row.address)
@@ -217,21 +232,38 @@ final class AppState: ObservableObject {
             } else {
                 results.append(newRow)
             }
-            let sorted = results.sorted {
-                let leftSpeed = $0.downloadMbps ?? -1
-                let rightSpeed = $1.downloadMbps ?? -1
-                if leftSpeed != rightSpeed { return leftSpeed > rightSpeed }
-                let leftDelay = $0.delayMs ?? .greatestFiniteMagnitude
-                let rightDelay = $1.delayMs ?? .greatestFiniteMagnitude
-                if leftDelay != rightDelay { return leftDelay < rightDelay }
-                return $0.ip < $1.ip
-            }
+            let sorted = sortRows(results, by: config.cfip.sortBy)
             summary = ProbeSummary.summarize(sortedRows: sorted, total: summary.total, skipped: summary.skipped)
             updateAverageSpeed()
             appendActivity(title: "重测完成 \(newRow.address)", detail: newRow.verdict.displayText)
         } catch {
             statusMessage = "重测 \(row.address) 失败：\(error.localizedDescription)"
             appendActivity(title: "重测失败 \(row.address)", detail: error.localizedDescription)
+        }
+    }
+
+    /// 与 ProbeEngine.sortRows / ResultsView.sortRows 同一套比较器：
+    /// 速度高→低（同速延迟低→高），延迟低→高（同延迟速度高→低），缺失值排最后。
+    private func sortRows(_ rows: [ProbeRow], by order: ProbeSortOrder) -> [ProbeRow] {
+        rows.sorted { a, b in
+            switch order {
+            case .speed:
+                let aSpeed = a.downloadMbps ?? -1
+                let bSpeed = b.downloadMbps ?? -1
+                if aSpeed != bSpeed { return aSpeed > bSpeed }
+                let aDelay = a.delayMs ?? .greatestFiniteMagnitude
+                let bDelay = b.delayMs ?? .greatestFiniteMagnitude
+                if aDelay != bDelay { return aDelay < bDelay }
+                return a.ip < b.ip
+            case .delay:
+                let aDelay = a.delayMs ?? .greatestFiniteMagnitude
+                let bDelay = b.delayMs ?? .greatestFiniteMagnitude
+                if aDelay != bDelay { return aDelay < bDelay }
+                let aSpeed = a.downloadMbps ?? -1
+                let bSpeed = b.downloadMbps ?? -1
+                if aSpeed != bSpeed { return aSpeed > bSpeed }
+                return a.ip < b.ip
+            }
         }
     }
 
@@ -249,9 +281,13 @@ final class AppState: ObservableObject {
     /// 启动时调用，顺序固定且显式（改顺序前先看这里）：
     /// ① 读配置 → ② 读 profiles → ③ 从 UserDefaults 恢复活动档案 ID，
     /// 命中则把该档案的 sources 设为 entries 初始值 → ④ 导入分享文件
-    /// （去重追加，沿用现有解析/去重逻辑）→ ⑤ 若有活动档案，把导入后
-    /// 的 entries 写回该档案并持久化。顺序写死在这里，不靠注释和巧合。
+    /// （去重追加；有活动档案时把导入后的 entries 写回该档案并持久化，
+    /// 写回在 importPendingShareFiles 末尾做）。
+    /// 进行中 isLoadingInitialState 为 true，scenePhase 的前台导入会跳过，
+    /// 避免导入写进还空着的 entries 后又被第 ③ 步覆盖（见 B1）。
     func loadInitialState() async {
+        isLoadingInitialState = true
+        defer { isLoadingInitialState = false }
         do {
             let (snapshot, _) = try await ConfigStore.shared.loadTyped(AppConfig.self)
             config = snapshot.normalized()
@@ -281,6 +317,9 @@ final class AppState: ObservableObject {
     /// 分享导入：读共享容器待处理文件，逐行提取 IP:port 后去重追加。
     /// 启动时和回到前台时都调；无待处理文件时什么都不做，不清空已有摘要。
     /// 并发调用直接返回，第二次调用时文件已被消费，也不会重复导入。
+    /// 新条目先攒在本地、循环结束一次追加进 entries，避免每次 append
+    /// 都触发 SourcesView 的档案写回（见 M2）；删不掉的文件只记一次，
+    /// 下次不再重复处理（见 M1）。
     func importPendingShareFiles() async {
         guard !isImportingShareFiles else { return }
         isImportingShareFiles = true
@@ -288,7 +327,12 @@ final class AppState: ObservableObject {
         var shareFileCount = 0
         var shareExtractedTotal = 0
         var shareAddedTotal = 0
+        var failedConsumeCount = 0
+        var freshEntries: [SourceEntry] = []
+        var seenKeys = Set(entries.map { $0.dedupKey(defaultPort: config.probe.tcpPort) })
         for pending in SharedContainerService.importPendingSharedFiles() {
+            // 上次已导入但删不掉的文件：跳过，不再重复处理。
+            if failedConsumePaths.contains(pending.relativePath) { continue }
             shareFileCount += 1
             let parsed = await SourceParser.parse(
                 pending.content,
@@ -299,22 +343,31 @@ final class AppState: ObservableObject {
             var added = 0
             for entry in parsed.valid {
                 let key = entry.dedupKey(defaultPort: config.probe.tcpPort)
-                guard !entries.contains(where: {
-                    $0.dedupKey(defaultPort: config.probe.tcpPort) == key
-                }) else { continue }
-                entries.append(entry)
+                guard seenKeys.insert(key).inserted else { continue }
+                freshEntries.append(entry)
                 added += 1
             }
             shareAddedTotal += added
-            SharedContainerService.consumeSharedFile(relativePath: pending.relativePath)
+            if SharedContainerService.consumeSharedFile(relativePath: pending.relativePath) {
+                // 已消费。
+            } else {
+                failedConsumeCount += 1
+                failedConsumePaths.insert(pending.relativePath)
+                appendActivity(
+                    title: "分享文件删除失败",
+                    detail: "\(pending.fileName) 已导入，但共享容器里的文件删不掉，下次不再重复导入"
+                )
+            }
             appendActivity(
                 title: "分享导入 \(pending.fileName)",
                 detail: "提取 \(parsed.valid.count) 条，成功导入 \(added) 条"
             )
         }
         guard shareFileCount > 0 else { return }
+        // 一次追加：只触发一次 entries 变化与档案写回。
+        entries.append(contentsOf: freshEntries)
         lastShareImportSummary = "提取 \(shareExtractedTotal) 条，成功导入 \(shareAddedTotal) 条"
-        statusMessage = "分享导入：\(lastShareImportSummary!)"
+        statusMessage = "分享导入：\(lastShareImportSummary!)" + (failedConsumeCount > 0 ? "；\(failedConsumeCount) 个文件删除失败" : "")
         // 写回活动档案：分享导入后的 entries 才是最终值，持久化它，
         // 避免下次启动时活动档案的旧 sources 把分享条目覆盖掉。
         if let activeID = activeProfileID,
@@ -338,6 +391,7 @@ final class AppState: ObservableObject {
         switch event {
         case .progress(let completed, let total):
             progress = total > 0 ? Double(completed) / Double(total) : 0
+            progressTotal = total
         case .stage(_, let address):
             if let address { currentIP = address }
         case .speed(let address, let mbps):
@@ -506,9 +560,14 @@ struct ContentView: View {
         .environmentObject(appState)
         .tint(AppTheme.accentEnd)
         .onOpenURL { url in
-            // 分享导入跳回：cfstgui://share-import 直接切到 Sources，
-            // 才能立即看到状态栏和源列表；其他 URL 不切 tab。
-            if url.scheme == "cfstgui" { selectedTab = 2 }
+            // 只认 cfstgui://share-import：校验 host，不合规的 URL 不切 tab；
+            // 认到就切到 Sources 并直接触发一次分享导入（不只靠 scenePhase，
+            // App 已在前台时 scenePhase 不变，导入不会触发，见 B15/M10）。
+            // 启动加载未完成时跳过，loadInitialState 自己在最后一步做导入。
+            guard url.scheme == "cfstgui", url.host == "share-import" else { return }
+            selectedTab = 2
+            guard !appState.isLoadingInitialState else { return }
+            Task { await appState.importPendingShareFiles() }
         }
         .task {
             await appState.loadInitialState()
@@ -517,7 +576,9 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, newPhase in
             // 分享后回到 App：扩展 0.6 秒就关，主 App 只有回到前台时
             // 再查一次共享容器，才能立即看到分享导入结果和源列表。
+            // 启动加载未完成时跳过，等 loadInitialState 自己导入（见 B1）。
             guard newPhase == .active else { return }
+            guard !appState.isLoadingInitialState else { return }
             Task { await appState.importPendingShareFiles() }
         }
     }

@@ -55,11 +55,13 @@ public actor SourceProfileStore {
 
     /// 加载全部档案。文件不存在返回 []；文件损坏时改名留档
     /// （source-profiles.json.corrupt-时间戳）后返回 []。
+    /// 读不到数据（瞬时 I/O 失败）不隔离文件，只按空返回，下次启动再读；
+    /// 只有读到数据但解码失败才算损坏。
     public func load() async -> [SourceProfile] {
         let url = fileURL
         guard fileManager.fileExists(atPath: url.path) else { return [] }
-        guard let data = try? Data(contentsOf: url),
-              let profiles = try? decoder.decode([SourceProfile].self, from: data) else {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        guard let profiles = try? decoder.decode([SourceProfile].self, from: data) else {
             quarantineCorruptFile(url)
             return []
         }
@@ -96,11 +98,12 @@ public actor SourceProfileStore {
 
     // MARK: - 内部
 
-    /// 损坏文件改名留档：source-profiles.json.corrupt-yyyyMMdd-HHmmss。
+    /// 损坏文件改名留档：source-profiles.json.corrupt-yyyyMMdd-HHmmss.SSS
+    ///（毫秒戳：同秒内两次损坏不互相覆盖）。
     private func quarantineCorruptFile(_ url: URL) {
         let stamp: String = {
             let f = DateFormatter()
-            f.dateFormat = "yyyyMMdd-HHmmss"
+            f.dateFormat = "yyyyMMdd-HHmmss.SSS"
             f.locale = Locale(identifier: "en_US_POSIX")
             return f.string(from: Date())
         }()

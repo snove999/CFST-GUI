@@ -9,25 +9,19 @@ public enum WebDAVError: Error, LocalizedError {
     case invalidURL(String)
     case httpError(Int, String)
     case missingCredentials
+    case invalidContent(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidURL(let m): return "WebDAV 地址无效：\(m)"
         case .httpError(let code, let body): return "WebDAV 请求失败（HTTP \(code)）：\(body)"
         case .missingCredentials: return "WebDAV 需要用户名与密码"
+        case .invalidContent(let m): return "WebDAV 还原内容无效：\(m)"
         }
     }
 }
 
-/// WebDAV 备份文件信息（PROPFIND 解析结果）。
-public struct WebDAVFileInfo: Sendable {
-    public var href: String
-    public var displayName: String
-    public var contentLength: Int64?
-    public var lastModified: String?
-}
-
-/// WebDAV 服务：备份（PUT）、还原（GET）、列表/连通性测试（PROPFIND）。
+/// WebDAV 服务：备份（PUT）、还原（GET）、连通性测试（PROPFIND）。
 public actor WebDAVService {
 
     public static let shared = WebDAVService()
@@ -49,23 +43,11 @@ public actor WebDAVService {
         guard let url = URL(string: baseURL) else {
             throw WebDAVError.invalidURL(baseURL)
         }
-        let (_, http) = try await request(url: url, method: "PROPFIND", username: username, password: password, body: nil, depth: "0")
-        guard (200...299).contains(http.statusCode) || http.statusCode == 207 else {
-            throw WebDAVError.httpError(http.statusCode, "")
-        }
-        return true
-    }
-
-    /// 列出 baseURL 下的文件（PROPFIND Depth: 1，解析 displayname/getcontentlength）。
-    public func listFiles(baseURL: String, username: String, password: String) async throws -> [WebDAVFileInfo] {
-        guard let url = URL(string: baseURL) else {
-            throw WebDAVError.invalidURL(baseURL)
-        }
-        let (data, http) = try await request(url: url, method: "PROPFIND", username: username, password: password, body: nil, depth: "1")
+        let (data, http) = try await request(url: url, method: "PROPFIND", username: username, password: password, body: nil, depth: "0")
         guard (200...299).contains(http.statusCode) || http.statusCode == 207 else {
             throw WebDAVError.httpError(http.statusCode, shortBody(data))
         }
-        return parsePropfind(data)
+        return true
     }
 
     /// 备份：PUT 本地文件到 WebDAV 指定路径。
@@ -74,13 +56,16 @@ public actor WebDAVService {
             throw WebDAVError.invalidURL(remoteURL)
         }
         let data = try Data(contentsOf: localFileURL)
-        let (_, http) = try await request(url: url, method: "PUT", username: username, password: password, body: data)
+        let (responseData, http) = try await request(url: url, method: "PUT", username: username, password: password, body: data)
         guard (200...299).contains(http.statusCode) else {
-            throw WebDAVError.httpError(http.statusCode, "")
+            throw WebDAVError.httpError(http.statusCode, shortBody(responseData))
         }
     }
 
     /// 还原：GET 远程文件写到本地路径（原子写）。
+    /// 先校验内容是合法配置信封（JSON 对象、含 config_snapshot 字典、
+    /// schema_version 必须是我们认识的版本），不对直接抛错、不写本地文件；
+    /// 否则调用方把垃圾写进正式配置后，下次启动只能回退默认配置。
     @discardableResult
     public func restore(remoteURL: String, localFileURL: URL, username: String, password: String) async throws -> URL {
         guard let url = URL(string: remoteURL) else {
@@ -90,6 +75,7 @@ public actor WebDAVService {
         guard (200...299).contains(http.statusCode) else {
             throw WebDAVError.httpError(http.statusCode, shortBody(data))
         }
+        try validateConfigData(data)
         try data.write(to: localFileURL, options: [.atomic])
         return localFileURL
     }
@@ -102,6 +88,10 @@ public actor WebDAVService {
     ) async throws -> (Data, HTTPURLResponse) {
         guard !username.isEmpty, !password.isEmpty else {
             throw WebDAVError.missingCredentials
+        }
+        // Basic Auth 是明文 base64，只允许 https：http 会把密码明文发上网。
+        guard url.scheme?.lowercased() == "https" else {
+            throw WebDAVError.invalidURL("仅支持 https（\(url.scheme ?? "无 scheme") 不安全）")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -124,33 +114,16 @@ public actor WebDAVService {
         String(decoding: data.prefix(300), as: UTF8.self)
     }
 
-    /// 最小 PROPFIND 解析：按 <d:response> 块抽 displayname / getcontentlength / getlastmodified。
-    private func parsePropfind(_ data: Data) -> [WebDAVFileInfo] {
-        guard let xml = String(data: data, encoding: .utf8) else { return [] }
-        var results = [WebDAVFileInfo]()
-        // 不引入 XMLParser 的复杂状态机：按 response 块切分后逐块抽字段。
-        let blocks = xml.components(separatedBy: "<d:response>").dropFirst()
-        for block in blocks {
-            func field(_ names: [String]) -> String? {
-                for name in names {
-                    if let start = block.range(of: "<\(name)>"),
-                       let end = block.range(of: "</\(name)>", range: start.upperBound..<block.endIndex) {
-                        return String(block[start.upperBound..<end.lowerBound])
-                    }
-                }
-                return nil
-            }
-            guard let href = field(["d:href", "href"]) else { continue }
-            let name = field(["d:displayname", "displayname"])
-                ?? href.split(separator: "/").last.map(String.init)
-                ?? href
-            results.append(WebDAVFileInfo(
-                href: href,
-                displayName: name,
-                contentLength: field(["d:getcontentlength", "getcontentlength"]).flatMap(Int64.init),
-                lastModified: field(["d:getlastmodified", "getlastmodified"])
-            ))
+    /// 校验还原内容：必须是配置信封 JSON——顶层对象、含 config_snapshot
+    /// 字典、schema_version 是当前版本。只做结构校验，不解具体配置字段。
+    private func validateConfigData(_ data: Data) throws {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["config_snapshot"] is [String: Any] else {
+            throw WebDAVError.invalidContent("不是配置 JSON（缺少 config_snapshot）")
         }
-        return results
+        guard let version = json["schema_version"] as? String,
+              version == ConfigSchema.version else {
+            throw WebDAVError.invalidContent("schema_version 缺失或不是 \(ConfigSchema.version)")
+        }
     }
 }

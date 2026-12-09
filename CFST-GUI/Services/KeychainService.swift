@@ -25,6 +25,11 @@ public enum KeychainService {
     private static let service = "com.ios.cfst-gui"
 
     /// 保存（已存在则更新）。返回是否成功。
+    /// 注意：SecItemUpdate 的 attributes 里不能放 kSecAttrSynchronizable
+    ///（它只允许出现在查询条件和新增条目里，放更新属性里会报 -50，
+    /// 导致已存在条目永远更新失败）；新增时才带它。另显式指定
+    /// kSecAttrAccessibleAfterFirstUnlock，否则默认可访问性在设备锁定
+    /// 时读不到凭证，后台巡检会失败。
     @discardableResult
     public static func save(_ value: String, for item: KeychainItem) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
@@ -35,7 +40,7 @@ public enum KeychainService {
         ]
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrSynchronizable as String: false,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess { return true }
@@ -43,6 +48,7 @@ public enum KeychainService {
         var addQuery = query
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrSynchronizable as String] = false
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 

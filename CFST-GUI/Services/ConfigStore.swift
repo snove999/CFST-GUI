@@ -16,7 +16,6 @@ import Foundation
 public enum ConfigSchema {
     public static let version = "cfst-gui-config-v2"
     public static let fileName = "cfst-gui-config.json"
-    public static let draftFileName = "cfst-gui-config.draft.json"
 }
 
 /// 通用 Codable 快照信封。Snapshot 由调用方提供具体 Codable 类型；
@@ -75,10 +74,6 @@ public actor ConfigStore {
         documentsDirectory.appendingPathComponent(ConfigSchema.fileName)
     }
 
-    public var draftURL: URL {
-        documentsDirectory.appendingPathComponent(ConfigSchema.draftFileName)
-    }
-
     private var documentsDirectory: URL {
         fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
@@ -90,7 +85,7 @@ public actor ConfigStore {
     /// 键名与上游 config_snapshot 的顶层键保持一致。
     public static let knownTopLevelKeys: Set<String> = [
         "probe", "cfip", "sources", "scheduler", "canary",
-        "github", "webdav", "ui", "colo"
+        "github", "webdav", "ui", "colo", "export"
     ]
 
     /// 默认快照。只给顶层默认值，具体子字段默认值由各模块自行补齐。
@@ -105,6 +100,7 @@ public actor ConfigStore {
             "webdav": [:] as [String: Any],
             "ui": [:] as [String: Any],
             "colo": [:] as [String: Any],
+            "export": [:] as [String: Any],
         ]
     }
 
@@ -117,10 +113,11 @@ public actor ConfigStore {
         return out
     }
 
-    // MARK: - 加载 / 保存（字典路径）
+    // MARK: - 加载（字典路径，仅 exportJSON 用）
 
     /// 加载配置。文件不存在返回默认快照（existed = false）；
-    /// 信封 schema_version 不是 cfst-gui-config-v2 时按格式错误抛出。
+    /// schema_version 缺失或不是 cfst-gui-config-v2 时按格式错误抛出，
+    /// 并先把损坏文件改名留档，调用方回退默认值后不再覆盖原文件。
     public func load() throws -> (snapshot: [String: Any], existed: Bool) {
         let url = configURL
         guard fileManager.fileExists(atPath: url.path) else {
@@ -136,46 +133,33 @@ public actor ConfigStore {
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let snapshot = json["config_snapshot"] as? [String: Any]
         else {
+            quarantineCorruptFile()
             throw ConfigStoreError.malformed("缺少 config_snapshot 或 JSON 不是对象")
         }
-        if let version = json["schema_version"] as? String,
-           version != ConfigSchema.version {
-            throw ConfigStoreError.malformed("schema_version 为 \(version)，期望 \(ConfigSchema.version)")
+        guard let version = json["schema_version"] as? String,
+              version == ConfigSchema.version else {
+            quarantineCorruptFile()
+            throw ConfigStoreError.malformed("schema_version 缺失或不是 \(ConfigSchema.version)")
         }
         return (Self.normalized(snapshot), true)
-    }
-
-    /// 保存配置：归一化后写信封，原子写 + 0600 权限。
-    @discardableResult
-    public func save(_ snapshot: [String: Any]) throws -> [String: Any] {
-        let normalized = Self.normalized(snapshot)
-        let envelope: [String: Any] = [
-            "config_snapshot": normalized,
-            "saved_at": ISO8601DateFormatter().string(from: Date()),
-            "schema_version": ConfigSchema.version,
-        ]
-        let data: Data
-        do {
-            data = try JSONSerialization.data(
-                withJSONObject: envelope,
-                options: [.prettyPrinted, .sortedKeys]
-            )
-        } catch {
-            throw ConfigStoreError.writeFailed(error)
-        }
-        try writeAtomically(data: data, to: configURL)
-        return normalized
     }
 
     // MARK: - 加载 / 保存（通用 Codable 路径）
 
     /// 强类型快照加载：调用方自带 Snapshot: Codable 类型。
+    /// 解码失败或 schema_version 不符时先把损坏文件改名留档再抛错，
+    /// 调用方回退默认值后，下次保存不再覆盖原文件。
     public func loadTyped<Snapshot: Codable>(_: Snapshot.Type) throws -> (snapshot: Snapshot, existed: Bool) {
         let url = configURL
         guard fileManager.fileExists(atPath: url.path) else {
             throw ConfigStoreError.malformed("配置文件不存在，无法解码强类型快照")
         }
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw ConfigStoreError.unreadable(error)
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {
@@ -185,8 +169,10 @@ public actor ConfigStore {
             }
             return (envelope.configSnapshot, true)
         } catch let e as ConfigStoreError {
+            quarantineCorruptFile()
             throw e
         } catch {
+            quarantineCorruptFile()
             throw ConfigStoreError.malformed(error.localizedDescription)
         }
     }
@@ -196,46 +182,6 @@ public actor ConfigStore {
         let envelope = ConfigSnapshotEnvelope(configSnapshot: snapshot)
         let data = try encoder.encode(envelope)
         try writeAtomically(data: data, to: configURL)
-    }
-
-    // MARK: - 草稿
-
-    /// 草稿保存（未确认的编辑，不动正式配置）。
-    public func saveDraft(_ snapshot: [String: Any]) throws {
-        let envelope: [String: Any] = [
-            "config_snapshot": Self.normalized(snapshot),
-            "saved_at": ISO8601DateFormatter().string(from: Date()),
-            "schema_version": ConfigSchema.version,
-        ]
-        let data = try JSONSerialization.data(
-            withJSONObject: envelope,
-            options: [.prettyPrinted, .sortedKeys]
-        )
-        try writeAtomically(data: data, to: draftURL)
-    }
-
-    /// 草稿加载；无草稿返回 nil。
-    public func loadDraft() throws -> [String: Any]? {
-        let url = draftURL
-        guard fileManager.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        guard
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let snapshot = json["config_snapshot"] as? [String: Any]
-        else {
-            throw ConfigStoreError.malformed("草稿缺少 config_snapshot")
-        }
-        return Self.normalized(snapshot)
-    }
-
-    /// 丢弃草稿（正式保存成功后调用）。
-    public func discardDraft() throws {
-        guard fileManager.fileExists(atPath: draftURL.path) else { return }
-        try fileManager.removeItem(at: draftURL)
-    }
-
-    public var hasDraft: Bool {
-        fileManager.fileExists(atPath: draftURL.path)
     }
 
     // MARK: - 导出
@@ -271,14 +217,30 @@ public actor ConfigStore {
         let jsonURL = try exportJSON()
         let payload = try Data(contentsOf: jsonURL)
         let zipData = makeStoredZIP(entryName: "cfst-gui-config.json", payload: payload)
+        // 中间 JSON 已打进 ZIP，删掉，不在 exports/ 里留散文件。
+        try? fileManager.removeItem(at: jsonURL)
         let dir = documentsDirectory.appendingPathComponent("exports", isDirectory: true)
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("cfst-gui-config-\(fileTimestamp()).zip")
         try writeAtomically(data: zipData, to: url)
+        CSVExporter.pruneExportsDirectory()
         return url
     }
 
     // MARK: - 内部
+
+    /// 损坏文件改名留档：cfst-gui-config.json.corrupt-yyyyMMdd-HHmmss.SSS。
+    /// 改名失败时不抛错（调用方仍按原错误抛，至少不覆盖原文件）。
+    private func quarantineCorruptFile() {
+        let stamp: String = {
+            let f = DateFormatter()
+            f.dateFormat = "yyyyMMdd-HHmmss.SSS"
+            f.locale = Locale(identifier: "en_US_POSIX")
+            return f.string(from: Date())
+        }()
+        let backupURL = configURL.appendingPathExtension("corrupt-\(stamp)")
+        try? fileManager.moveItem(at: configURL, to: backupURL)
+    }
 
     /// 原子写 + 0600。Data.write(.atomic) 先写临时文件再替换，
     /// 之后再把权限设为 0600（atomic 替换会继承临时文件的默认权限，
@@ -297,7 +259,7 @@ public actor ConfigStore {
 
     private func fileTimestamp() -> String {
         let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmmss"
+        f.dateFormat = "yyyyMMdd-HHmmss.SSS"
         f.locale = Locale(identifier: "en_US_POSIX")
         return f.string(from: Date())
     }

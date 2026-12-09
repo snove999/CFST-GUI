@@ -13,15 +13,16 @@ import UniformTypeIdentifiers
 /// UIDocumentPickerViewController 的 UIViewControllerRepresentable 包装。
 /// 用法：.sheet(isPresented:) 弹出，选定文件后 onPick(URL) 回调，取消则 onCancel()。
 struct DocumentPickerBridge: UIViewControllerRepresentable {
-    var allowedContentTypes: [UTType] = [.plainText]
+    var allowedContentTypes: [UTType] = [.plainText, .commaSeparatedText, .data]
     var allowsMultipleSelection: Bool = false
     var onPick: (URL) -> Void
     var onCancel: () -> Void = {}
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // 拷贝模式（asCopy: true）：系统先把选中的文件拷进 App 沙盒再回调本地 URL。
-        // 自签名下打开模式点文件没反应（delegate 不触发）；FileImportFix 的做法
-        // 也是把这个初始化强制成拷贝模式，这里直接在调用处传 true，不用 dylib。
+        // 拷贝模式（asCopy: true）写死在桥接里：系统先把选中的文件拷进
+        // App 沙盒再回调本地 URL。自签名下打开模式点文件没反应
+        // （delegate 不触发）；FileImportFix 的做法也是把初始化强制成
+        // 拷贝模式，这里不用 dylib。
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedContentTypes, asCopy: true)
         picker.allowsMultipleSelection = allowsMultipleSelection
         picker.delegate = context.coordinator

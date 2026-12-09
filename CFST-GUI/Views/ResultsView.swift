@@ -28,6 +28,9 @@ struct ResultsView: View {
     @State private var showShareSheet: Bool = false
     @State private var shareItems: [Any] = []
     @State private var historyRows: [ProbeRow] = []
+    /// 历史记录里无法解析的判定原文（row.id → 原始 verdict 字符串）：
+    /// 旧数据里可能有未知判定值，不冒充成“超时”，卡片/复制/导出直接显示原文（见 M11）。
+    @State private var unknownVerdicts: [UUID: String] = [:]
     @State private var isLoadingHistory: Bool = false
     @State private var retestingAddress: String? = nil
 
@@ -51,8 +54,14 @@ struct ResultsView: View {
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(activityItems: shareItems)
         }
+        .onAppear { copiedMessage = nil }
+        .onChange(of: appState.taskState) { _, _ in copiedMessage = nil }
         .onChange(of: timeRange) { _, newRange in
             visibleCount = pageSize
+            // 切范围时清空筛选：旧范围的值在新范围里可能不存在，
+            // 留着会筛出空列表还看不出原因（见 L7）。
+            ipFilter = ""
+            countryFilter = "全部"
             if newRange == .history {
                 Task { await loadHistory() }
             }
@@ -155,7 +164,7 @@ struct ResultsView: View {
                         .buttonStyle(.bordered)
                         .tint(AppTheme.accentEnd)
                 }
-                if isExporting || isLoadingHistory {
+                if isLoadingHistory {
                     ProgressView().tint(AppTheme.accentEnd)
                 }
                 if let copiedMessage {
@@ -243,7 +252,7 @@ struct ResultsView: View {
                     Text(row.ip).font(.headline).foregroundStyle(AppTheme.primaryText)
                     Text(":\(row.port)").foregroundStyle(AppTheme.secondaryText)
                     Spacer()
-                    Text(row.verdict.displayText)
+                    Text(verdictText(for: row))
                         .font(.caption.bold())
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(row.verdict.isPassed ? AppTheme.success.opacity(0.25) : AppTheme.danger.opacity(0.25))
@@ -278,6 +287,15 @@ struct ResultsView: View {
         }
     }
 
+    /// 判定显示文案：历史记录里有未知判定值时显示原文（如“未知：xxx”），
+    /// 不冒充成“超时”（见 M11）；本次结果直接用 verdict.displayText。
+    private func verdictText(for row: ProbeRow) -> String {
+        if let raw = unknownVerdicts[row.id] {
+            return "未知：\(raw)"
+        }
+        return row.verdict.displayText
+    }
+
     private func infoChip(label: String, value: String) -> some View {
         HStack(spacing: 4) {
             Text(label).font(.caption).foregroundStyle(AppTheme.secondaryText)
@@ -310,13 +328,23 @@ struct ResultsView: View {
     private func loadHistory() async {
         isLoadingHistory = true
         let stored = await HistoryStore.shared.query()
-        historyRows = stored.map { Self.probeRow(from: $0) }
+        var unknowns: [UUID: String] = [:]
+        historyRows = stored.map { record in
+            let row = Self.probeRow(from: record)
+            if ProbeVerdictReason(rawValue: record.verdict) == nil {
+                unknowns[row.id] = record.verdict
+            }
+            return row
+        }
+        unknownVerdicts = unknowns
         isLoadingHistory = false
     }
 
     /// StoredHistoryRecord → ProbeRow：写入时缺失值记为 0/"" 哨兵，
-    /// 这里还原为 nil；verdict 按 rawValue 解析，解析失败用 .timeout。
-    /// （写入侧见 AppState.writeHistory：verdict 存 verdict.rawValue。）
+    /// 这里还原为 nil；verdict 按 rawValue 解析。解析失败的未知值不在
+    /// 这里冒充成 .timeout——调用方把原文记进 unknownVerdicts，
+    /// 卡片/复制/导出显示“未知：原文”，枚举值本身只影响是否计入通过
+    /// （未知值不计入通过，与 .timeout 一致）。
     private static func probeRow(from record: StoredHistoryRecord) -> ProbeRow {
         ProbeRow(
             ip: record.ip,
@@ -346,13 +374,13 @@ struct ResultsView: View {
             "\(row.statusCode.map(String.init) ?? "-") " +
             "\(row.delayMs.map { String(format: "%.0f", $0) } ?? "-")ms " +
             "\(row.downloadMbps.map { String(format: "%.2f", $0) } ?? "-")MB/s " +
-            "\(formatBytes(row.receivedBytes)) \(row.verdict.displayText)"
+            "\(formatBytes(row.receivedBytes)) \(verdictText(for: row))"
         UIPasteboard.general.string = text
         copiedMessage = "已复制：\(row.address)"
     }
 
     /// ProbeRow → CSVExporter 输入：colo/country 缺失填 ""，statusCode 缺失填 0，
-    /// delayMs/downloadMbps 缺失填 -1，verdict 用 rawValue。
+    /// delayMs/downloadMbps 缺失填 -1，verdict 用 rawValue；未知判定写原文。
     private func exportRows(from rows: [ProbeRow]) -> [ExportRow] {
         rows.map { row in
             (
@@ -364,7 +392,7 @@ struct ResultsView: View {
                 delayMs: row.delayMs ?? -1,
                 downloadMbps: row.downloadMbps ?? -1,
                 receivedBytes: row.receivedBytes,
-                verdict: row.verdict.rawValue
+                verdict: unknownVerdicts[row.id] ?? row.verdict.rawValue
             )
         }
     }
@@ -375,10 +403,9 @@ struct ResultsView: View {
         copiedMessage = "已复制 \(rows.count) 条结果（CSV）"
     }
 
+    /// CSV 导出是同步调用：isExporting 在这里守不住任何东西（按钮点第二次
+    /// 也进不来同步函数体），删掉这处，isExporting 只留给异步的 GitHub 导出用（见 M4）。
     private func exportCSV() {
-        guard !isExporting else { return }
-        isExporting = true
-        defer { isExporting = false }
         do {
             let rows = exportRows(from: displayedRows)
             let url = try CSVExporter.exportCSV(rows: rows)

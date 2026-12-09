@@ -134,7 +134,8 @@ public struct ProbeRow: Identifiable, Codable, Sendable, Hashable {
 
 // MARK: - 汇总
 
-/// 一轮探测的汇总。bestIP/bestSpeedMB 取排序后首行（与上游一致）。
+/// 一轮探测的汇总。bestIP/bestSpeedMbps 只取通过的行（0 通过时为 nil，
+/// 不再把未通过的首行当最优）；averageDelayMs 只平均有延迟的行。
 public struct ProbeSummary: Codable, Sendable, Equatable {
     public var total: Int
     public var passed: Int
@@ -167,13 +168,14 @@ public struct ProbeSummary: Codable, Sendable, Equatable {
         let passed = sortedRows.filter { $0.verdict.isPassed }.count
         let delays = sortedRows.compactMap { $0.delayMs }
         let average = delays.isEmpty ? nil : delays.reduce(0, +) / Double(delays.count)
+        let bestPassed = sortedRows.first { $0.verdict.isPassed }
         return ProbeSummary(
             total: total,
             passed: passed,
             failed: max(0, total - passed - skipped),
             skipped: skipped,
-            bestIP: sortedRows.first?.ip,
-            bestSpeedMbps: sortedRows.first?.downloadMbps,
+            bestIP: bestPassed?.ip,
+            bestSpeedMbps: bestPassed?.downloadMbps,
             averageDelayMs: average
         )
     }

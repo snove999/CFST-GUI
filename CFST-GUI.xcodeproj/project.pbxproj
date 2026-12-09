@@ -29,6 +29,7 @@
 		BF0000000000000000000006 /* LatencyProber.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000006 /* LatencyProber.swift */; };
 		BF0000000000000000000007 /* DownloadProber.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000007 /* DownloadProber.swift */; };
 		BF0000000000000000000008 /* ProbeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000008 /* ProbeEngine.swift */; };
+		BF0000000000000000000042 /* NetworkBypass.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000042 /* NetworkBypass.swift */; };
 		BF0000000000000000000009 /* ConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000009 /* ConfigStore.swift */; };
 		BF0000000000000000000010 /* HistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000010 /* HistoryStore.swift */; };
 		BF0000000000000000000011 /* CSVExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000011 /* CSVExporter.swift */; };
@@ -37,7 +38,6 @@
 		BF0000000000000000000015 /* WebDAVService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000015 /* WebDAVService.swift */; };
 		BF0000000000000000000016 /* GitHubExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000016 /* GitHubExportService.swift */; };
 		BF0000000000000000000017 /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000017 /* KeychainService.swift */; };
-		BF0000000000000000000018 /* ColoDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000018 /* ColoDictionary.swift */; };
 		BF0000000000000000000019 /* SharedContainerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000019 /* SharedContainerService.swift */; };
 		BF0000000000000000000020 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000020 /* DashboardView.swift */; };
 		BF0000000000000000000021 /* ResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0000000000000000000021 /* ResultsView.swift */; };
@@ -75,6 +75,7 @@
 		FR0000000000000000000006 /* LatencyProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatencyProber.swift; sourceTree = "<group>"; };
 		FR0000000000000000000007 /* DownloadProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadProber.swift; sourceTree = "<group>"; };
 		FR0000000000000000000008 /* ProbeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProbeEngine.swift; sourceTree = "<group>"; };
+		FR0000000000000000000042 /* NetworkBypass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkBypass.swift; sourceTree = "<group>"; };
 		FR0000000000000000000009 /* ConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigStore.swift; sourceTree = "<group>"; };
 		FR0000000000000000000010 /* HistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryStore.swift; sourceTree = "<group>"; };
 		FR0000000000000000000011 /* CSVExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSVExporter.swift; sourceTree = "<group>"; };
@@ -83,7 +84,6 @@
 		FR0000000000000000000015 /* WebDAVService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVService.swift; sourceTree = "<group>"; };
 		FR0000000000000000000016 /* GitHubExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubExportService.swift; sourceTree = "<group>"; };
 		FR0000000000000000000017 /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainService.swift; sourceTree = "<group>"; };
-		FR0000000000000000000018 /* ColoDictionary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColoDictionary.swift; sourceTree = "<group>"; };
 		FR0000000000000000000019 /* SharedContainerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedContainerService.swift; sourceTree = "<group>"; };
 		FR0000000000000000000020 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		FR0000000000000000000021 /* ResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultsView.swift; sourceTree = "<group>"; };
@@ -144,6 +144,7 @@
 			FR0000000000000000000006 /* LatencyProber.swift */,
 			FR0000000000000000000007 /* DownloadProber.swift */,
 			FR0000000000000000000008 /* ProbeEngine.swift */,
+			FR0000000000000000000042 /* NetworkBypass.swift */,
 		); path = Engine; sourceTree = "<group>"; };
 		GR0000000000000000000006 /* Services */ = {isa = PBXGroup; children = (
 			FR0000000000000000000009 /* ConfigStore.swift */,
@@ -154,7 +155,6 @@
 			FR0000000000000000000015 /* WebDAVService.swift */,
 			FR0000000000000000000016 /* GitHubExportService.swift */,
 			FR0000000000000000000017 /* KeychainService.swift */,
-			FR0000000000000000000018 /* ColoDictionary.swift */,
 			FR0000000000000000000019 /* SharedContainerService.swift */,
 			FR0000000000000000000035 /* CloudflareIPLibrary.swift */,
 			FR0000000000000000000036 /* SourceProfileStore.swift */,
@@ -251,6 +251,7 @@
 			BF0000000000000000000006 /* LatencyProber.swift in Sources */,
 			BF0000000000000000000007 /* DownloadProber.swift in Sources */,
 			BF0000000000000000000008 /* ProbeEngine.swift in Sources */,
+			BF0000000000000000000042 /* NetworkBypass.swift in Sources */,
 			BF0000000000000000000009 /* ConfigStore.swift in Sources */,
 			BF0000000000000000000010 /* HistoryStore.swift in Sources */,
 			BF0000000000000000000011 /* CSVExporter.swift in Sources */,
@@ -259,7 +260,6 @@
 			BF0000000000000000000015 /* WebDAVService.swift in Sources */,
 			BF0000000000000000000016 /* GitHubExportService.swift in Sources */,
 			BF0000000000000000000017 /* KeychainService.swift in Sources */,
-			BF0000000000000000000018 /* ColoDictionary.swift in Sources */,
 			BF0000000000000000000019 /* SharedContainerService.swift in Sources */,
 			BF0000000000000000000020 /* DashboardView.swift in Sources */,
 			BF0000000000000000000021 /* ResultsView.swift in Sources */,
@@ -293,7 +293,7 @@
 			CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 			CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 			COPY_PHASE_STRIP = NO;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = dwarf;
 			ENABLE_STRICT_OBJC_MSGSEND = YES;
 			ENABLE_TESTABILITY = YES;
@@ -302,7 +302,7 @@
 			GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 			LOCALIZATION_PREFS_STRING = en;
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 			MTL_FAST_MATH = YES;
 			ONLY_ACTIVE_ARCH = YES;
@@ -323,7 +323,7 @@
 			CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 			CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 			COPY_PHASE_STRIP = YES;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 			ENABLE_STRICT_OBJC_MSGSEND = YES;
 			GCC_C_LANGUAGE_STANDARD = gnu17;
@@ -331,7 +331,7 @@
 			GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 			LOCALIZATION_PREFS_STRING = en;
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			MTL_ENABLE_DEBUG_INFO = NO;
 			MTL_FAST_MATH = YES;
 			ONLY_ACTIVE_ARCH = NO;
@@ -344,14 +344,14 @@
 			CODE_SIGN_ENTITLEMENTS = "CFST-GUI/CFST-GUI.entitlements";
 			CODE_SIGN_IDENTITY = "";
 			CODE_SIGN_STYLE = Manual;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = dwarf;
 			ENABLE_PREVIEWS = YES;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = "CFST-GUI/App/Info.plist";
 			INSTALL_PATH = "$(LOCAL_APPS_DIR)";
 			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = com.ios.cfst-gui;
 			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 			PRODUCT_NAME = "CFST-GUI";
@@ -367,13 +367,13 @@
 			CODE_SIGN_ENTITLEMENTS = "CFST-GUI/CFST-GUI.entitlements";
 			CODE_SIGN_IDENTITY = "";
 			CODE_SIGN_STYLE = Manual;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = "CFST-GUI/App/Info.plist";
 			INSTALL_PATH = "$(LOCAL_APPS_DIR)";
 			IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = com.ios.cfst-gui;
 			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 			PRODUCT_NAME = "CFST-GUI";
@@ -390,7 +390,7 @@
 			CODE_SIGN_ENTITLEMENTS = "ShareExtension/ShareExtension.entitlements";
 			CODE_SIGN_IDENTITY = "";
 			CODE_SIGN_STYLE = Manual;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = dwarf;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = "ShareExtension/Info.plist";
@@ -400,7 +400,7 @@
 				"@executable_path/Frameworks",
 				"@executable_path/../../Frameworks",
 			);
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = "com.ios.cfst-gui.ShareExtension";
 			PRODUCT_NAME = ShareExtension;
 			SDKROOT = iphoneos;
@@ -415,7 +415,7 @@
 			CODE_SIGN_ENTITLEMENTS = "ShareExtension/ShareExtension.entitlements";
 			CODE_SIGN_IDENTITY = "";
 			CODE_SIGN_STYLE = Manual;
-			CURRENT_PROJECT_VERSION = 1;
+			CURRENT_PROJECT_VERSION = 2;
 			DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = "ShareExtension/Info.plist";
@@ -425,7 +425,7 @@
 				"@executable_path/Frameworks",
 				"@executable_path/../../Frameworks",
 			);
-			MARKETING_VERSION = 1.0.0;
+			MARKETING_VERSION = 1.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = "com.ios.cfst-gui.ShareExtension";
 			PRODUCT_NAME = ShareExtension;
 			SDKROOT = iphoneos;

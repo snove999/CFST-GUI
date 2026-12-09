@@ -33,7 +33,6 @@ public enum LatencyError: Error, Sendable {
     case connectionFailed(String)
     case tlsFailed(String)
     case httpFailed(Int)
-    case endpointMissing
     case zone1034
     case invalidInput(String)
     case cancelled
@@ -222,8 +221,10 @@ private final class NWHTTPReceiveState: @unchecked Sendable {
                 return
             }
             if isComplete {
-                // 服务端关连接才结算：无完整头部时按 HTTP 失败算。
-                if let parsed = NWHTTPReceiveState.parse(bufferCopy, firstByteMs: firstByteMs) {
+                // 服务端关连接才结算：头部完整时以最终解析为准
+                //（无 Content-Length 的非 204 响应，body 即关连接前收到的全部，
+                // 不再报 HTTP -1）；头部始终不完整才按 HTTP 失败算。
+                if let parsed = NWHTTPReceiveState.parse(bufferCopy, firstByteMs: firstByteMs, final: true) {
                     self.finish(returning: parsed)
                 } else {
                     self.finish(throwing: LatencyError.httpFailed(-1))
@@ -238,7 +239,9 @@ private final class NWHTTPReceiveState: @unchecked Sendable {
     /// 头部完整即解析；204 或 body 已达 Content-Length 时可提前结算，
     /// 不等服务端关连接。chunked 响应不按帧拆 body：__gen204 / trace
     /// 只读状态码、响应头与 colo=/loc= 行，帧头不影响判定。
-    static func parse(_ buffer: Data, firstByteMs: Double?) -> NWHTTPResponse? {
+    /// final=true（连接已关）：头部完整但无 Content-Length 的非 204 响应，
+    /// body 即已收到的全部，直接结算，不再等长度。
+    static func parse(_ buffer: Data, firstByteMs: Double?, final: Bool = false) -> NWHTTPResponse? {
         guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let headerData = buffer[buffer.startIndex..<headerEnd.lowerBound]
         guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
@@ -259,6 +262,7 @@ private final class NWHTTPReceiveState: @unchecked Sendable {
             guard body.count >= length else { return nil }
             return NWHTTPResponse(status: status, headers: headers, body: Data(body.prefix(length)), firstByteMs: firstByteMs)
         }
+        if final { return NWHTTPResponse(status: status, headers: headers, body: body, firstByteMs: firstByteMs) }
         return nil
     }
 
@@ -281,9 +285,13 @@ private final class NWHTTPReceiveState: @unchecked Sendable {
 
 // MARK: - 延迟探测器
 
-/// 延迟探测器。仅持有不可变共享会话；每次探测的状态都在方法局部，
+/// 延迟探测器。持有可变共享状态 bypassProxy（ProbeEngine 每轮设置，
+/// TaskGroup 子任务只读）；其余状态都在方法局部，
 /// 故标记 @unchecked Sendable（跨 TaskGroup 任务共享调用）。
 public final class LatencyProber: @unchecked Sendable {
+    /// 绕过代理直连（ProbeConfig.bypassProxy，ProbeEngine 每轮设置）。
+    public var bypassProxy = true
+
     private let userAgent = "CFST-GUI-iOS/1.0"
 
     public init() {}
@@ -309,6 +317,13 @@ public final class LatencyProber: @unchecked Sendable {
         sec_protocol_options_set_min_tls_protocol_version(
             tlsOptions.securityProtocolOptions, .TLSv12
         )
+        // 钉死 ALPN 为 http/1.1：手写 HTTP/1.1 解析器只认 \r\n\r\n 头，
+        // 协商出 h2 会永远等不到可解析的响应而超时。
+        "http/1.1".withCString { cString in
+            sec_protocol_options_add_tls_application_protocol(
+                tlsOptions.securityProtocolOptions, cString
+            )
+        }
         domain.withCString { cString in
             sec_protocol_options_set_tls_server_name(
                 tlsOptions.securityProtocolOptions, cString
@@ -320,6 +335,7 @@ public final class LatencyProber: @unchecked Sendable {
             .main
         )
         let parameters = NWParameters(tls: tlsOptions)
+        if bypassProxy { NetworkBypass.apply(to: parameters) }
         let start = Date()
         let box = NWConnectionBox()
         return try await withTaskCancellationHandler {
@@ -374,9 +390,17 @@ public final class LatencyProber: @unchecked Sendable {
             ip: ip, port: port, domain: domain, path: "/__gen204", timeoutMs: timeoutMs
         )
         if gen204.status == 204, gen204.headers["x-g204-status"] != nil {
+            // 204 只带 colo（CF-Ray），国家在 trace 的 loc= 里：再取一次 trace
+            // 补 country；trace 失败也不影响本次 204 的服务判定（尽力而为）。
+            var country: String?
+            if let trace = try? await fetchViaNW(
+                ip: ip, port: port, domain: domain, path: "/cdn-cgi/trace", timeoutMs: timeoutMs
+            ), trace.status == 200, let text = String(data: trace.body, encoding: .utf8) {
+                country = LatencyProber.parseTraceBody(text).country
+            }
             return DomainCheckResult(
                 servesDomain: true, statusCode: gen204.status,
-                colo: LatencyProber.coloFromCFRay(gen204.headers["cf-ray"]), country: nil
+                colo: LatencyProber.coloFromCFRay(gen204.headers["cf-ray"]), country: country
             )
         }
         if gen204.status == 403 || LatencyProber.bodyContains1034(gen204.body) {
@@ -470,7 +494,9 @@ public final class LatencyProber: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let once = ResumeOnce<Double>(continuation)
-                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: .tcp)
+                let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+                if bypassProxy { NetworkBypass.apply(to: parameters) }
+                let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: parameters)
                 box.store(connection)
                 connection.stateUpdateHandler = { state in
                     switch state {
@@ -524,6 +550,12 @@ public final class LatencyProber: @unchecked Sendable {
         sec_protocol_options_set_min_tls_protocol_version(
             tlsOptions.securityProtocolOptions, .TLSv12
         )
+        // 钉死 ALPN 为 http/1.1（与 fetchViaNWOnce 同理：不钉死可能协商出 h2）。
+        "http/1.1".withCString { cString in
+            sec_protocol_options_add_tls_application_protocol(
+                tlsOptions.securityProtocolOptions, cString
+            )
+        }
         domain.withCString { cString in
             sec_protocol_options_set_tls_server_name(
                 tlsOptions.securityProtocolOptions, cString
@@ -539,6 +571,7 @@ public final class LatencyProber: @unchecked Sendable {
             .main
         )
         let parameters = NWParameters(tls: tlsOptions)
+        if bypassProxy { NetworkBypass.apply(to: parameters) }
         let start = Date()
         let box = NWConnectionBox()
         return try await withTaskCancellationHandler {

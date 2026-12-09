@@ -115,10 +115,10 @@ private actor CanaryStateStore {
 
     func current() -> CanaryState { state }
 
-    func update(_ mutate: @Sendable (inout CanaryState) -> Void) {
+    func update(_ mutate: @Sendable (inout CanaryState) -> Void) throws {
         mutate(&state)
         state.updatedAt = Date()
-        save(state)
+        try save(state)
     }
 
     private static func load(url: URL) -> CanaryState {
@@ -139,12 +139,14 @@ private actor CanaryStateStore {
         return CanaryState()
     }
 
-    private func save(_ state: CanaryState) {
+    /// 保存失败直接抛给调用方，不静默吞掉：状态丢了会影响下次巡检
+    ///（失败计数、冷却、失效列表），调用方按运行失败处理。
+    private func save(_ state: CanaryState) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(state) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        let data = try encoder.encode(state)
+        try data.write(to: fileURL, options: [.atomic])
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }
 }
 
@@ -160,6 +162,9 @@ public final class CanaryService: Sendable {
     /// L1 单次巡检最多检查的保留 IP 数：后台预算约 30 秒，
     /// 每个 IP 两次往返（域名检查 + 延迟），取最新 20 个去重后的通过地址。
     private static let maxLevel1CheckCount = 20
+    /// L2 单次探测最多检查的失效 IP 数：与 L1 同预算，每个 IP 一次全量下载，
+    /// 超出的留待下次巡检，不硬撑后台预算。
+    private static let maxLevel2CheckCount = 20
 
     private let latency = LatencyProber()
     private let download = DownloadProber()
@@ -190,6 +195,9 @@ public final class CanaryService: Sendable {
         skipIfActive: Bool = true
     ) async -> Bool {
         guard config.enabled else { return true }
+        // 金丝雀自建的探测器也要跟绕过代理开关，否则关了开关仍直连。
+        latency.bypassProxy = probe.bypassProxy
+        download.bypassProxy = probe.bypassProxy
         let now = Date()
 
         // 冷却：上次升级/全量后 cooldownMinutes 内跳过本次，记摘要后返回。
@@ -272,14 +280,18 @@ public final class CanaryService: Sendable {
         }
         let (checked, failed) = await sweepLevel1(probe: probe, cfip: cfip)
         let now = Date()
-        await stateStore.update { state in
-            state.level1LastRunAt = now
-            if failed.isEmpty {
-                state.level1ConsecutiveFailures = 0
-            } else {
-                state.level1ConsecutiveFailures += 1
+        do {
+            try await stateStore.update { state in
+                state.level1LastRunAt = now
+                if failed.isEmpty {
+                    state.level1ConsecutiveFailures = 0
+                } else {
+                    state.level1ConsecutiveFailures += 1
+                }
+                state.level1LastSummary = "巡检 \(checked) 个，通过 \(checked - failed.count)，失败 \(failed.count)"
             }
-            state.level1LastSummary = "巡检 \(checked) 个，通过 \(checked - failed.count)，失败 \(failed.count)"
+        } catch {
+            return false
         }
         guard !failed.isEmpty else { return true }
         let failures = await stateStore.current().level1ConsecutiveFailures
@@ -288,8 +300,9 @@ public final class CanaryService: Sendable {
         return await runLevel2(failed: failed, config: config, cfip: cfip)
     }
 
-    /// L1 扫一遍保留 IP，返回（检查数，失败列表）。中途 Task 取消即停，
-    /// 已查的结果照常计入（后台预算内能查多少算多少）。
+    /// L1 扫一遍保留 IP，返回（实际检查数，失败列表）。中途 Task 取消即停，
+    /// 已查的结果照常计入（后台预算内能查多少算多少）；checked 只计真正
+    /// 查过的，不含因取消没轮到的。
     private func sweepLevel1(
         probe: ProbeConfig, cfip: CFIPConfig
     ) async -> (checked: Int, failed: [(address: String, ip: String, port: Int)]) {
@@ -301,29 +314,32 @@ public final class CanaryService: Sendable {
             targets.append(record)
             if targets.count >= Self.maxLevel1CheckCount { break }
         }
+        var checked = 0
         var failed: [(address: String, ip: String, port: Int)] = []
         for record in targets {
             if Task.isCancelled { break }
+            checked += 1
             if !(await checkOne(record: record, probe: probe, cfip: cfip)) {
                 failed.append((record.address, record.ip, record.port))
             }
         }
-        return (targets.count, failed)
+        return (checked, failed)
     }
 
-    /// 单个 IP 的 L1 检查：域名服务检查通过且非 1034，再按当前 delayMode 测延迟。
-    /// 任一步抛错/不服务/1034 即判失败。
+    /// 单个 IP 的 L1 检查：域名服务检查通过且非 1034，再按当前 delayMode
+    /// 测延迟；延迟超过 probe.maxDelayMs 也判失败。任一步抛错/不服务/
+    /// 1034/超延迟即判失败。
     private func checkOne(record: StoredHistoryRecord, probe: ProbeConfig, cfip: CFIPConfig) async -> Bool {
         do {
             let check = try await latency.checkServesDomain(
                 ip: record.ip, port: record.port, domain: cfip.domain, timeoutMs: probe.traceTimeoutMs
             )
             guard check.servesDomain, !check.isZone1034 else { return false }
-            _ = try await latency.measureLatency(
+            let latencyMs = try await latency.measureLatency(
                 ip: record.ip, port: record.port, domain: cfip.domain,
                 mode: cfip.delayMode, pingTimes: probe.pingTimes, timeoutMs: probe.traceTimeoutMs
             )
-            return true
+            return latencyMs < Double(probe.maxDelayMs)
         } catch {
             return false
         }
@@ -357,14 +373,16 @@ public final class CanaryService: Sendable {
 
     /// L2：对 L1 失败的 IP 各做一次 DownloadProber.measure（复用当前 CFIPConfig），
     /// 下载量（bytes 换算 MB）低于 level2MinDownloadMBs 或抛错即判失效。
+    /// 单次最多查 maxLevel2CheckCount 个，超出的留待下次巡检。
     /// 失效的只记入 CanaryState.failedAddresses（见文件头：不伪造历史记录）。
     /// 跑完后进入冷却（cooldownMinutes）。
     private func runLevel2(
         failed: [(address: String, ip: String, port: Int)],
         config: CanaryConfig, cfip: CFIPConfig
     ) async -> Bool {
+        let targets = Array(failed.prefix(Self.maxLevel2CheckCount))
         var invalid: [(address: String, ip: String, port: Int)] = []
-        for target in failed {
+        for target in targets {
             if Task.isCancelled { break }
             do {
                 let result = try await download.measure(
@@ -380,24 +398,28 @@ public final class CanaryService: Sendable {
         }
         let invalidSnapshot = invalid
         let now = Date()
-        await stateStore.update { state in
-            state.level2LastRunAt = now
-            if invalidSnapshot.isEmpty {
-                state.level2ConsecutiveFailures = 0
-            } else {
-                state.level2ConsecutiveFailures += 1
+        do {
+            try await stateStore.update { state in
+                state.level2LastRunAt = now
+                if invalidSnapshot.isEmpty {
+                    state.level2ConsecutiveFailures = 0
+                } else {
+                    state.level2ConsecutiveFailures += 1
+                }
+                state.level2LastSummary = "探测 \(targets.count) 个，失效 \(invalidSnapshot.count)"
+                // 失效的记入列表；L2 通过的从列表移除（恢复）。
+                var failedSet = Set(state.failedAddresses)
+                for target in invalidSnapshot { failedSet.insert(target.address) }
+                for target in targets where !invalidSnapshot.contains(where: { $0.address == target.address }) {
+                    failedSet.remove(target.address)
+                }
+                state.failedAddresses = Array(failedSet).sorted()
+                if config.cooldownMinutes > 0 {
+                    state.cooldownUntil = now.addingTimeInterval(TimeInterval(config.cooldownMinutes * 60))
+                }
             }
-            state.level2LastSummary = "探测 \(failed.count) 个，失效 \(invalidSnapshot.count)"
-            // 失效的记入列表；L2 通过的从列表移除（恢复）。
-            var failedSet = Set(state.failedAddresses)
-            for target in invalidSnapshot { failedSet.insert(target.address) }
-            for target in failed where !invalidSnapshot.contains(where: { $0.address == target.address }) {
-                failedSet.remove(target.address)
-            }
-            state.failedAddresses = Array(failedSet).sorted()
-            if config.cooldownMinutes > 0 {
-                state.cooldownUntil = now.addingTimeInterval(TimeInterval(config.cooldownMinutes * 60))
-            }
+        } catch {
+            return false
         }
         return true
     }
@@ -428,33 +450,45 @@ public final class CanaryService: Sendable {
         let result = await fullRun(manual)
         let now = Date()
         if result.cancelled {
-            await stateStore.update { state in
+            // 取消只记摘要：不重置连续失败计数、不设 needsRestock、不进冷却、
+            // 不发通知。摘要持久化是备注性质，失败不改变“已取消”的结果。
+            try? await stateStore.update { state in
                 state.level3LastRunAt = now
                 state.level3LastSummary = "已取消（通过 \(result.passed)/\(result.total)）"
             }
             return .cancelled
         }
-        await stateStore.update { state in
-            state.level3LastRunAt = now
-            if result.completed {
-                state.level3ConsecutiveFailures = 0
-            } else {
-                state.level3ConsecutiveFailures += 1
-            }
-            state.level3LastSummary = "全量测速通过 \(result.passed)/\(result.total)"
-                + (result.completed ? "" : "（后台未完成）")
-            state.needsRestock = result.completed && result.passed < config.minKeepIPs
-            if config.cooldownMinutes > 0 {
-                state.cooldownUntil = now.addingTimeInterval(TimeInterval(config.cooldownMinutes * 60))
-            }
-        }
         guard result.completed else {
+            // 未完成：只记失败计数与摘要，不进冷却、不碰 needsRestock
+            //（上轮的 needsRestock 仍有效，不能用一次没跑完的结果清掉）。
+            do {
+                try await stateStore.update { state in
+                    state.level3LastRunAt = now
+                    state.level3ConsecutiveFailures += 1
+                    state.level3LastSummary = "全量测速通过 \(result.passed)/\(result.total)（后台未完成）"
+                }
+            } catch {
+                return .incomplete
+            }
             await notify(
                 title: "CFST-GUI 金丝雀三级",
                 body: manual
                     ? "手动 L3 全量测速未完成（通过 \(result.passed)/\(result.total)），请重试。"
                     : "后台全量测速未完成（通过 \(result.passed)/\(result.total)），请打开 App 补跑。"
             )
+            return .incomplete
+        }
+        do {
+            try await stateStore.update { state in
+                state.level3LastRunAt = now
+                state.level3ConsecutiveFailures = 0
+                state.level3LastSummary = "全量测速通过 \(result.passed)/\(result.total)"
+                state.needsRestock = result.passed < config.minKeepIPs
+                if config.cooldownMinutes > 0 {
+                    state.cooldownUntil = now.addingTimeInterval(TimeInterval(config.cooldownMinutes * 60))
+                }
+            }
+        } catch {
             return .incomplete
         }
         if result.passed < config.minKeepIPs {
@@ -468,32 +502,31 @@ public final class CanaryService: Sendable {
 
     // MARK: - 工具
 
-    /// 记某级上次运行时间与结果摘要（跳过/未配置等分支用）。
+    /// 记某级结果摘要（跳过/未配置等分支用）。只写摘要，不碰
+    /// levelXLastRunAt：没跑的分支不算“上次运行”，否则界面上的
+    /// “上次运行”会显示跳过的时间。摘要持久化失败不影响巡检结果。
     private func note(level: CanaryLevel, summary: String) async {
-        let now = Date()
-        await stateStore.update { state in
+        try? await stateStore.update { state in
             switch level {
             case .level1:
-                state.level1LastRunAt = now
                 state.level1LastSummary = summary
             case .level2:
-                state.level2LastRunAt = now
                 state.level2LastSummary = summary
             case .level3:
-                state.level3LastRunAt = now
                 state.level3LastSummary = summary
             }
         }
     }
 
     /// 发一条本地通知（L3 未完成 / 需补货时请用户打开 App）。
+    /// identifier 用 UUID：秒级时间戳两条通知同秒会互相覆盖。
     private func notify(title: String, body: String) async {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         let request = UNNotificationRequest(
-            identifier: "cfst-canary-\(Int(Date().timeIntervalSince1970))",
+            identifier: "cfst-canary-\(UUID().uuidString)",
             content: content,
             trigger: nil
         )

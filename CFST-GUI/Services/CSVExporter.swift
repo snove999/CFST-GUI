@@ -62,10 +62,31 @@ public enum CSVExporter {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// 写 result.csv 到 Documents/exports/result-<时间戳>.csv，返回文件 URL。
+    /// 写 result.csv 到 Documents/exports/result-<时间戳>-<随机>.csv，返回文件 URL。
+    /// 文件名带毫秒时间戳 + 随机串，同一秒内多次导出不互相覆盖；写后清旧文件。
     @discardableResult
     public static func exportCSV(rows: [ExportRow]) throws -> URL {
-        try write(text: csvString(rows: rows), fileName: "result-\(timestamp()).csv")
+        let url = try write(text: csvString(rows: rows), fileName: "result-\(timestamp())-\(UUID().uuidString.prefix(8)).csv")
+        pruneExportsDirectory()
+        return url
+    }
+
+    /// 清理 exports/ 目录：只保留最新的 20 个文件，其余删掉。
+    /// 各导出入口写完后调用；目录不存在时什么都不做。
+    public static func pruneExportsDirectory(keepingLatest count: Int = 20) {
+        let dir = exportsDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ) else { return }
+        let sorted = files.sorted { a, b in
+            let dateA = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let dateB = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if dateA != dateB { return dateA > dateB }
+            return a.lastPathComponent > b.lastPathComponent
+        }
+        for url in sorted.dropFirst(max(count, 0)) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - 内部
@@ -78,19 +99,24 @@ public enum CSVExporter {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
+    /// 数字一律用 en_US_POSIX 格式化：CSV 的小数点必须是 "."，
+    /// 逗号小数点的地区（如德语/法语）下 String(format:) 会写出 "12,34"，
+    /// 注入一个多余的 CSV 列。
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     private static func formatDelay(_ ms: Double) -> String {
         ms.truncatingRemainder(dividingBy: 1) == 0
-            ? String(format: "%.0f", ms)
-            : String(format: "%.1f", ms)
+            ? String(format: "%.0f", locale: posixLocale, ms)
+            : String(format: "%.1f", locale: posixLocale, ms)
     }
 
     private static func formatSpeed(_ mbps: Double) -> String {
-        String(format: "%.2f", mbps)
+        String(format: "%.2f", locale: posixLocale, mbps)
     }
 
     private static func timestamp() -> String {
         let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmmss"
+        f.dateFormat = "yyyyMMdd-HHmmss.SSS"
         f.locale = Locale(identifier: "en_US_POSIX")
         return f.string(from: Date())
     }
@@ -102,6 +128,7 @@ public enum CSVExporter {
             let url = dir.appendingPathComponent(fileName)
             // 显式 UTF-8、无 BOM：String.write(utf8) 不写 BOM。
             try text.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             return url
         } catch {
             throw CSVExporterError.writeFailed(error)

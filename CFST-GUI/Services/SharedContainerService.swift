@@ -33,6 +33,10 @@ public enum SharedContainerService {
     /// 最近一次解析失败的原因；解析成功时清掉。供界面/诊断读。
     nonisolated(unsafe) public static var lastResolutionError: String?
 
+    /// 最近一次导入时读不懂（非 UTF-8 文本）的文件名：这些文件已跳过并删掉，
+    /// 不再每回到前台都重试；供界面/诊断读。
+    nonisolated(unsafe) public static var lastUnreadableFileNames: [String] = []
+
     /// 读 embedded.mobileprovision 里的 App Group 列表；无 provision
     /// 或解析失败时返回 []（配置组仍在候选里）。
     private static func provisionGroups() -> [String] {
@@ -51,6 +55,14 @@ public enum SharedContainerService {
     /// 主 App 与 Share Extension 用同一条规则，两边落在同一个组上。
     /// 本函数是唯一调用 containerURL(forSecurityApplicationGroupIdentifier:)
     /// 的地方。
+    ///
+    /// 同步约定（L10）：这条规则在 Share Extension 的
+    /// ShareViewController.resolveContainer 里有一份逐字相同的实现。
+    /// 抽成共享文件需要把同一个文件加进两个 target 的编译源，
+    /// 那要改 project.pbxproj（当前工作不允许），所以两份代码必须手动
+    /// 保持同步：改候选顺序、排序或可访问判断时，两边一起改。
+    /// 配置组名见两边的 groupIdentifier / appGroupID（当前都是
+    /// group.06889f83758db2d2.1）。
     public static func resolveContainer() throws -> (group: String, url: URL) {
         var candidates = provisionGroups()
         if !candidates.contains(groupIdentifier) {
@@ -84,6 +96,11 @@ public enum SharedContainerService {
     /// 不可用时返回 []。
     public static func listSharedFiles() -> [URL] {
         guard let root = containerURL() else { return [] }
+        return listSharedFiles(in: root)
+    }
+
+    /// 同上，容器已解析过时用这个，避免重复解析。
+    private static func listSharedFiles(in root: URL) -> [URL] {
         let rootFiles = (try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         )) ?? []
@@ -95,43 +112,39 @@ public enum SharedContainerService {
         return files.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// 读共享容器里指定相对路径的文本。不存在/不可用返回 nil。
-    public static func readSharedText(relativePath: String) -> String? {
-        guard let root = containerURL() else { return nil }
-        let url = root.appendingPathComponent(relativePath)
-        return try? String(contentsOf: url, encoding: .utf8)
-    }
-
-    /// 读共享容器里指定相对路径的数据。不存在/不可用返回 nil。
-    public static func readSharedData(relativePath: String) -> Data? {
-        guard let root = containerURL() else { return nil }
-        let url = root.appendingPathComponent(relativePath)
-        return try? Data(contentsOf: url)
-    }
-
     /// 主 App 启动时检查并导入：读出共享容器内全部文件内容，
     /// 返回 (文件名, 文本内容) 列表；调用方按内容决定如何导入
     /// （如 IP 列表、配置文件），导入成功后自行调用 consumeSharedFile 删除。
-    /// 容器不可用时返回 []。
+    /// 读不懂的文件（非 UTF-8 文本，如误分享的二进制文件）不在返回里，
+    /// 但会被直接删掉并记进 lastUnreadableFileNames，不再每回到前台
+    /// 都重试一遍、也永远不报错。容器不可用时返回 []。
     public static func importPendingSharedFiles() -> [(fileName: String, relativePath: String, content: String)] {
         guard let root = containerURL() else { return [] }
-        return listSharedFiles().compactMap { url in
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        var unreadable: [String] = []
+        let result = listSharedFiles(in: root).compactMap { url -> (fileName: String, relativePath: String, content: String)? in
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                unreadable.append(url.lastPathComponent)
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
             let relativePath = url.path.hasPrefix(root.path + "/")
                 ? String(url.path.dropFirst(root.path.count + 1))
                 : url.lastPathComponent
             return (url.lastPathComponent, relativePath, text)
         }
+        lastUnreadableFileNames = unreadable
+        return result
     }
 
     /// 导入后删除共享容器里的文件（消费掉，避免重复导入）。
     /// relativePath 为 importPendingSharedFiles 返回的容器内相对路径
     ///（根目录文件是文件名，Inbox 文件是 "Inbox/文件名"）。
+    /// 含 ".." 或绝对路径的 relativePath 直接拒绝（防路径穿越）。
     /// 失败返回 false。
     @discardableResult
     public static func consumeSharedFile(relativePath: String) -> Bool {
-        guard let root = containerURL() else { return false }
-        let url = root.appendingPathComponent(relativePath)
+        guard let root = containerURL(),
+              let url = safeURL(relativePath: relativePath, in: root) else { return false }
         do {
             try FileManager.default.removeItem(at: url)
             return true
@@ -140,21 +153,13 @@ public enum SharedContainerService {
         }
     }
 
-    /// 写入共享容器（供调试/主 App 回写场景；正常由 Share Extension 写）。
-    /// 容器不可用返回 false。
-    @discardableResult
-    public static func writeSharedText(_ text: String, relativePath: String) -> Bool {
-        guard let root = containerURL() else { return false }
-        let url = root.appendingPathComponent(relativePath)
-        do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            return true
-        } catch {
-            return false
-        }
+    /// 容器内相对路径转 URL：拒绝绝对路径与 ".." 成分，且标准化后
+    /// 必须仍在容器根目录内，否则返回 nil。
+    private static func safeURL(relativePath: String, in root: URL) -> URL? {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/"),
+              !relativePath.split(separator: "/").contains("..") else { return nil }
+        let url = root.appendingPathComponent(relativePath).standardized
+        guard url.path.hasPrefix(root.standardized.path + "/") else { return nil }
+        return url
     }
 }

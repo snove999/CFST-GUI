@@ -58,6 +58,8 @@ public struct CanaryConfig: Codable, Sendable, Equatable {
     /// 升级/降级冷却（分钟）。
     public var cooldownMinutes: Int
     /// 时区偏移（分钟），默认 480 = UTC+8。
+    /// 保留字段（旧配置兼容）：每日固定时间点与高峰期一律按设备本地时区算，
+    /// 不再用本偏移（见 L3 修正：两处曾用不同时区基准）。
     public var utcOffsetMinutes: Int
 
     public init(
@@ -106,24 +108,21 @@ public struct CanaryConfig: Codable, Sendable, Equatable {
 
 // MARK: - 金丝雀高峰期
 
-/// 金丝雀高峰期：每天 19:30 至次日 01:00（按 utcOffsetMinutes 换算的本地墙钟）。
+/// 金丝雀高峰期：每天 19:30 至次日 01:00（设备本地墙钟）。
 /// 上游 scheduler.IsCanaryPeakHours 语义：高峰期内 3 级全量测速按配置跳过。
 /// 本 App：后台排期的 L3 在高峰期顺延到高峰结束；手动执行的 L3 不跳过，
 /// 改为晚高峰期间两次确认（Settings 金丝雀区“手动执行 L3 全量测速”按钮）。
+/// 时区：每日固定时间点（nextDailyTime）与高峰期都按设备本地时区；
+/// utcOffsetMinutes 参数只为兼容旧调用方保留，不再参与计算。
 public enum CanaryPeakHours {
     public static let startMinutes = 19 * 60 + 30  // 19:30
     public static let endMinutes = 1 * 60          // 次日 01:00
 
-    /// now 是否落在高峰期。utcOffsetMinutes 为 nil/0 时按设备本地时区。
-    public static func isPeak(_ now: Date, utcOffsetMinutes: Int?) -> Bool {
-        let zone: TimeZone
-        if let offset = utcOffsetMinutes, offset != 0 {
-            zone = TimeZone(secondsFromGMT: offset * 60) ?? .current
-        } else {
-            zone = .current
-        }
+    /// now 是否落在高峰期（设备本地时区）。
+    public static func isPeak(_ now: Date, utcOffsetMinutes: Int? = nil) -> Bool {
+        _ = utcOffsetMinutes
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        calendar.timeZone = .current
         let minutes = calendar.component(.hour, from: now) * 60
             + calendar.component(.minute, from: now)
         if startMinutes <= endMinutes {
@@ -133,23 +132,16 @@ public enum CanaryPeakHours {
     }
 
     /// 高峰期结束时间（即次日 01:00 的本地时间点）。
-    public static func nextPeakEnd(from now: Date, utcOffsetMinutes: Int?) -> Date {
-        let zone: TimeZone
-        if let offset = utcOffsetMinutes, offset != 0 {
-            zone = TimeZone(secondsFromGMT: offset * 60) ?? .current
-        } else {
-            zone = .current
-        }
+    /// 只在高峰期内调用（唯一调用方已保证）：已过当天 19:30 → 明天 01:00；
+    /// 凌晨段（< 01:00）→ 今天 01:00。
+    public static func nextPeakEnd(from now: Date, utcOffsetMinutes: Int? = nil) -> Date {
+        _ = utcOffsetMinutes
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        calendar.timeZone = .current
         var components = calendar.dateComponents([.year, .month, .day], from: now)
         let minutes = calendar.component(.hour, from: now) * 60
             + calendar.component(.minute, from: now)
-        // 已过当天 19:30 → 结束点是明天 01:00；否则是今天 01:00（凌晨段）或明天。
         if minutes >= startMinutes {
-            components.day = (components.day ?? 0) + 1
-        } else if minutes >= endMinutes {
-            // 白天：下一次高峰结束是明天 01:00。
             components.day = (components.day ?? 0) + 1
         }
         components.hour = 1
@@ -271,14 +263,47 @@ public enum SchedulerCalculation {
 ///
 /// 通用后台刷新（refresh identifier）是 BackgroundTasks 的机制，
 /// 不等于通用定时任务功能：定时任务已删除，但该机制保留
-///（identifier、注册、onRefreshTask 钩子），当前无定时功能调用它；
-/// 需要后台唤醒的调用方可经 scheduleRefresh(earliestBeginDate:) 提交。
+///（identifier、注册、onRefreshTask 钩子），当前无定时功能调用它。
 /// BGAppRefreshTask 不是 Sendable，不能直接抓进 Task。
 /// 盒子在注册回调里同步创建（不跨隔离域），Task 只抓盒子 + @Sendable 回调。
 /// 与 LatencyProber 的 NWConnectionBox 同一写法，那个已在构建 #4/#5 通过。
+/// 盒子另管两件事：setTaskCompleted 只调一次（正常完成与过期共用守卫），
+/// expirationHandler 取消在跑的工作并以失败完成任务。
+/// 保留环：box → workTask → box，complete() 里断开（workTask = nil）；
+/// expirationHandler 只弱抓 box，避免 task → handler → box → task 的环。
 private final class BGTaskBox: @unchecked Sendable {
     let task: BGAppRefreshTask
+    private let lock = NSLock()
+    private var completed = false
+    private var workTask: Task<Void, Never>?
+
     init(_ task: BGAppRefreshTask) { self.task = task }
+
+    func setWorkTask(_ work: Task<Void, Never>) {
+        lock.lock()
+        defer { lock.unlock() }
+        workTask = work
+    }
+
+    /// 只调一次 setTaskCompleted：正常完成与过期都要走这里。
+    /// 完成时断开对工作 Task 的引用（断开 box ↔ workTask 的保留环）。
+    func complete(success: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !completed else { return }
+        completed = true
+        workTask = nil
+        task.setTaskCompleted(success: success)
+    }
+
+    /// 过期回调：取消在跑的工作，再以失败完成任务。
+    func expire() {
+        lock.lock()
+        let work = workTask
+        lock.unlock()
+        work?.cancel()
+        complete(success: false)
+    }
 }
 
 public final class SchedulerService: Sendable {
@@ -316,48 +341,47 @@ public final class SchedulerService: Sendable {
 
     public init() {}
 
-    /// 在 App 启动时调用一次：注册通用后台刷新任务。
-    public func registerBackgroundTask() {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: Self.refreshTaskIdentifier,
-            using: nil
-        ) { [weak self] task in
-            guard let task = task as? BGAppRefreshTask else { return }
-            let box = BGTaskBox(task)
-            let onRefresh = self?.onRefreshTask
-            Task { [box, onRefresh] in
-                let finished = await onRefresh?() ?? false
-                box.task.setTaskCompleted(success: finished)
-            }
-        }
+    /// 同一 identifier 只注册一次：启动时的 .task 可能重跑，重复注册
+    /// 会替换已有回调，行为未定；这里按 identifier 去重。
+    private static let registrationLock = NSLock()
+    private static var registeredIdentifiers = Set<String>()
+
+    private static func registerOnce(
+        identifier: String, handler: @escaping (BGTask) -> Void
+    ) {
+        registrationLock.lock()
+        defer { registrationLock.unlock() }
+        guard !registeredIdentifiers.contains(identifier) else { return }
+        registeredIdentifiers.insert(identifier)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil, launchHandler: handler)
     }
 
-    /// 提交一次通用后台刷新请求（机制方法，供需要后台唤醒的调用方使用；
-    /// 通用定时任务已删除，当前无功能调用它）。
-    public func scheduleRefresh(earliestBeginDate: Date) {
-        let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
-        request.earliestBeginDate = earliestBeginDate
-        do {
-            try BGTaskScheduler.shared.submit(request)
-        } catch {
-            // 系统拒绝提交（如已存在相同请求）时静默失败。
+    /// 在 App 启动时调用一次：注册通用后台刷新任务。
+    public func registerBackgroundTask() {
+        Self.registerOnce(identifier: Self.refreshTaskIdentifier) { [weak self] task in
+            guard let task = task as? BGAppRefreshTask else { return }
+            let box = BGTaskBox(task)
+            task.expirationHandler = { [weak box] in box?.expire() }
+            let onRefresh = self?.onRefreshTask
+            box.setWorkTask(Task { [box, onRefresh] in
+                let finished = await onRefresh?() ?? false
+                box.complete(success: finished)
+            })
         }
     }
 
     /// 在 App 启动时调用一次：注册三级金丝雀后台任务（各一个 identifier）。
     public func registerCanaryTasks() {
         for level in CanaryLevel.allCases {
-            BGTaskScheduler.shared.register(
-                forTaskWithIdentifier: level.taskIdentifier,
-                using: nil
-            ) { [weak self] task in
+            Self.registerOnce(identifier: level.taskIdentifier) { [weak self] task in
                 guard let task = task as? BGAppRefreshTask else { return }
                 let box = BGTaskBox(task)
+                task.expirationHandler = { [weak box] in box?.expire() }
                 let onCanary = self?.onCanaryTask
-                Task { [box, onCanary, level] in
+                box.setWorkTask(Task { [box, onCanary, level] in
                     let finished = await onCanary?(level) ?? false
-                    box.task.setTaskCompleted(success: finished)
-                }
+                    box.complete(success: finished)
+                })
             }
         }
     }
@@ -365,17 +389,21 @@ public final class SchedulerService: Sendable {
     /// 按金丝雀配置调度三级下次运行：各级下次时间取自
     /// SchedulerCalculation.nextCanaryRuns（L3 高峰期顺延逻辑已在其中），
     /// 各按自己的 identifier 分别提交；disabled 时取消三个。
-    public func scheduleCanary(config: CanaryConfig) {
+    /// 提交失败返回 false（调用方忽略返回值时不告警，见 @discardableResult），
+    /// 不再静默吞掉。
+    @discardableResult
+    public func scheduleCanary(config: CanaryConfig) -> Bool {
         guard config.enabled else {
             for level in CanaryLevel.allCases {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: level.taskIdentifier)
             }
-            return
+            return true
         }
         let runs = SchedulerCalculation.nextCanaryRuns(from: Date(), config: config)
         let dated: [(CanaryLevel, Date?)] = [
             (.level1, runs.level1), (.level2, runs.level2), (.level3, runs.level3),
         ]
+        var ok = true
         for (level, date) in dated {
             guard let date else {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: level.taskIdentifier)
@@ -386,9 +414,12 @@ public final class SchedulerService: Sendable {
             do {
                 try BGTaskScheduler.shared.submit(request)
             } catch {
-                // 系统拒绝提交时静默失败，下次启动/配置变更时再调度。
+                // 系统拒绝提交（如已存在相同请求）：记失败，由调用方决定是否重试，
+                // 下次启动/配置变更时再调度。
+                ok = false
             }
         }
+        return ok
     }
 
     /// 请求本地通知授权（提醒用）。金丝雀启用时调用一次

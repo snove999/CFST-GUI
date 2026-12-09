@@ -5,9 +5,9 @@
 // 只用系统框架（Foundation），无第三方库。
 //
 // 方法（CFIP，冲突处 CFIP 优先）：
-// - 每 IP 最多 8s / 200MB（取先到者）；重复次数取中位数；
-// - streams 条并发 Range GET（1-16，默认 4）；
-// - 测速 URL 优先 https://<domain>/__speed?mb=N（N 默认 50，上限 200，
+// - 每 IP 最多 5s / 20MB（取先到者）；重复次数取中位数；
+// - streams 条并发 Range GET（1-16，默认 1）；
+// - 测速 URL 优先 https://<domain>/__speed?mb=N（N 默认 10，上限 200，
 //   对应 worker_endpoint.js：u=dl 或 n=0/1/2，token=SPEED_TOKEN）；
 //   429 时轮换上游（gvt1 n=0 → n=1 → n=2 → dl）；
 // - __speed 不可用时回落内置静态源：
@@ -26,7 +26,8 @@
 // 先超时，第 ② 步 tcp/tls 根本没跑到，所以三种模式全显示超时，
 // 不能从那三张超时图推出 tcp/tls 本身通不通。
 // 所以 __speed 也改走 NWConnection + TLS（SNI=域名）+ 手写 HTTP/1.1，
-// 静态源是域名 URL、SNI 本来就对，仍走 URLSession。
+// 静态源同样先解析成 IP 再走 NW（SNI=域名），否则 URLSession 测的是
+// 本机到静态源的速度，与候选 IP 无关（见 attemptStatic）。
 
 import Foundation
 import Network
@@ -35,7 +36,6 @@ import Security
 // MARK: - 错误与结果
 
 public enum DownloadError: Error, Sendable {
-    case timeout
     case unacceptableStatus(Int)
     case noData
     case invalidURL(String)
@@ -83,9 +83,13 @@ struct DownloadAttemptOutcome: Sendable {
 
 // MARK: - 下载探测器
 
-/// 多流下载探测器。仅持有不可变共享会话；每次测量的状态都在方法局部，
+/// 多流下载探测器。持有可变共享状态 bypassProxy（ProbeEngine 每轮设置，
+/// TaskGroup 子任务只读）；其余状态都在方法局部，
 /// 故标记 @unchecked Sendable（跨 TaskGroup 任务共享调用）。
 public final class DownloadProber: @unchecked Sendable {
+    /// 绕过代理直连（ProbeConfig.bypassProxy，ProbeEngine 每轮设置）。
+    public var bypassProxy = true
+
     /// 内置静态测速源（上游 DefaultFileTestURLs）。
     public static let staticSpeedURLs = [
         "https://speed.cloudflare.com/__down?bytes=99999999",
@@ -150,6 +154,9 @@ public final class DownloadProber: @unchecked Sendable {
                 return try await attemptSpeedEndpoint(
                     ip: ip, port: port, domain: domain, config: config, upstream: upstream
                 )
+            } catch is CancellationError {
+                // 取消立即向上传，不进静态回落。
+                throw
             } catch let error as DownloadError {
                 lastError = error
                 if case .unacceptableStatus(let code) = error, code == 429 {
@@ -167,6 +174,8 @@ public final class DownloadProber: @unchecked Sendable {
             guard let url = URL(string: urlString) else { continue }
             do {
                 return try await attemptStatic(url: url, config: config)
+            } catch is CancellationError {
+                throw
             } catch {
                 lastError = error
                 continue
@@ -220,7 +229,16 @@ public final class DownloadProber: @unchecked Sendable {
 
     // MARK: 静态源
 
+    /// 静态源回落：先把域名解析成 IP，再走 NW 直连（SNI=域名），
+    /// 与 __speed 同一路。直接 URLSession 测的是本机到静态源的速度，
+    /// 与候选 IP 无关，不能记到该 IP 名下；NW 路径同时受 bypassProxy 约束。
+    /// 解析失败（DoH + 系统 DNS 都失败）时抛错，不回落 URLSession。
     private func attemptStatic(url: URL, config: CFIPConfig) async throws -> DownloadAttemptOutcome {
+        guard let host = url.host, !host.isEmpty else {
+            throw DownloadError.invalidURL(url.absoluteString)
+        }
+        let resolved = try await DoHService.shared.resolve(hostname: host)
+        guard let ip = resolved.firstAddress else { throw DownloadError.noData }
         var request = URLRequest(url: url)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -235,7 +253,7 @@ public final class DownloadProber: @unchecked Sendable {
             config: config,
             timeoutMs: config.realPathTimeoutMs,
             upstreamMode: url.host ?? url.absoluteString,
-            nwTarget: nil
+            nwTarget: (ip: ip, port: 443, domain: host)
         )
     }
 
@@ -260,8 +278,8 @@ public final class DownloadProber: @unchecked Sendable {
                 let start = Int64(index) * chunk
                 let end = index == streams - 1 ? totalTargetBytes - 1 : min((Int64(index) + 1) * chunk - 1, totalTargetBytes - 1)
                 group.addTask {
-                    // IP 直连（__speed）：走 NW + TLS（SNI=域名），见文件头；
-                    // 静态源是域名 URL，仍走 URLSession。
+                    // IP 直连（__speed 与静态源回落）：走 NW + TLS（SNI=域名），
+                    // 见文件头；nwTarget 为 nil 时才走 URLSession（现无调用方传 nil）。
                     if let nwTarget, let url = baseRequest.url {
                         let pathAndQuery = url.path + (url.query.map { "?\($0)" } ?? "")
                         return try await self.downloadOneStreamNW(
@@ -334,8 +352,9 @@ public final class DownloadProber: @unchecked Sendable {
                 try await Task.sleep(for: .seconds(seconds))
                 return delegate.snapshot()
             }
+            // 组内恒有 2 个任务，next() 不可能返回 nil；nil 时按截止快照结算。
             guard let first = try await group.next() else {
-                throw DownloadError.timeout
+                return delegate.snapshot()
             }
             group.cancelAll()
             return first
@@ -364,8 +383,9 @@ public final class DownloadProber: @unchecked Sendable {
                 try await Task.sleep(for: .seconds(seconds))
                 return state.snapshot()
             }
+            // 组内恒有 2 个任务，next() 不可能返回 nil；nil 时按截止快照结算。
             guard let first = try await group.next() else {
-                throw DownloadError.timeout
+                return state.snapshot()
             }
             group.cancelAll()
             return first
@@ -374,7 +394,7 @@ public final class DownloadProber: @unchecked Sendable {
 
     /// NW 单流下载：NWConnection + TLS（SNI=域名，不校验证书），手写 HTTP/1.1，
     /// Range 分片，body 按块累计，预热后字节才计入速度。
-    /// chunked 响应不按帧拆 body：帧头只有每块几字节，相对 50MB 可忽略。
+    /// chunked 响应不按帧拆 body：帧头只有每块几字节，相对 20MB 可忽略。
     private func downloadNWOnce(
         ip: String, port: Int, domain: String, pathAndQuery: String,
         range: String, state: NWDownloadState
@@ -386,6 +406,12 @@ public final class DownloadProber: @unchecked Sendable {
         sec_protocol_options_set_min_tls_protocol_version(
             tlsOptions.securityProtocolOptions, .TLSv12
         )
+        // 钉死 ALPN 为 http/1.1（与 LatencyProber 同理：手写 HTTP/1.1 解析器）。
+        "http/1.1".withCString { cString in
+            sec_protocol_options_add_tls_application_protocol(
+                tlsOptions.securityProtocolOptions, cString
+            )
+        }
         domain.withCString { cString in
             sec_protocol_options_set_tls_server_name(
                 tlsOptions.securityProtocolOptions, cString
@@ -397,6 +423,7 @@ public final class DownloadProber: @unchecked Sendable {
             .main
         )
         let parameters = NWParameters(tls: tlsOptions)
+        if bypassProxy { NetworkBypass.apply(to: parameters) }
         let box = NWDownloadConnectionBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -572,12 +599,6 @@ private final class NWDownloadState: @unchecked Sendable {
                 }
             }
             lock.unlock()
-            if !headersParsed {
-                // 头部还没完整，已在上面处理；走到这里说明头部刚解析完且无 body。
-                if isComplete { self.finish(returning: self.currentOutcome()) }
-                else { self.receive(connection: connection) }
-                return
-            }
             if status != 206, !acceptableCodes.contains(status) {
                 self.finish(throwing: DownloadError.unacceptableStatus(status))
                 connection.cancel()

@@ -9,8 +9,7 @@
 //      notServingDomain）；② 延迟（默认 w204 热连接）；③ 下载（多流 + 中位数）；
 //   ④ 过滤（延迟上限 / 速度下限 / 无下载体保留选项）。
 // COLO 从 CF-Ray / /cdn-cgi/trace 响应解析（LatencyProber），不另设 Trace 阶段。
-// 并发：TaskGroup 按 CFIPConfig.threads 限流；排序串行执行
-//（sortingConcurrency 强制为 1，见 CFIPConfig）。
+// 并发：TaskGroup 按 CFIPConfig.threads 限流；排序串行执行。
 // 暂停/恢复/取消：Actor 状态机 + CheckedContinuation（暂停等待）+ Task 取消；
 // 取消后不计失败（计入 skipped），已完成的各阶段不回滚。
 
@@ -19,7 +18,6 @@ import Foundation
 // MARK: - 错误与状态
 
 public enum ProbeEngineError: Error, Sendable {
-    case invalidDomain
     case noLastRun
     case addressNotFound(String)
     case cancelled
@@ -73,6 +71,8 @@ public actor ProbeEngine {
     ) -> AsyncStream<ProbeEvent> {
         let normalizedProbe = probe.normalized()
         let normalizedCFIP = cfip.normalized()
+        latency.bypassProxy = normalizedProbe.bypassProxy
+        download.bypassProxy = normalizedProbe.bypassProxy
         let (stream, continuation) = AsyncStream<ProbeEvent>.makeStream()
         eventContinuation = continuation
         runTask?.cancel()
@@ -186,7 +186,7 @@ public actor ProbeEngine {
             return
         }
 
-        // 排序：串行执行（sortingConcurrency 强制为 1）。
+        // 排序：串行执行。
         let sorted = sortRows(rows, by: cfip.sortBy)
         let summary = ProbeSummary.summarize(sortedRows: sorted, total: total, skipped: skipped)
         emit(.completed(rows: sorted, summary: summary), generation: generation)
@@ -277,9 +277,6 @@ public actor ProbeEngine {
                     note: errorMessage(error)
                 )
             }
-            if latencyResult.endpointMissing {
-                // w204 端点缺失已回落 TLS，在第 ④ 步备注中说明。
-            }
             let colo = latencyResult.colo ?? check.colo
             let country = latencyResult.country ?? check.country
 
@@ -351,6 +348,9 @@ public actor ProbeEngine {
         }) else {
             throw ProbeEngineError.addressNotFound(address)
         }
+        // 重测也用当前绕过开关（上轮设置的值可能已过时）。
+        latency.bypassProxy = last.probe.bypassProxy
+        download.bypassProxy = last.probe.bypassProxy
         guard let row = await probeOne(
             entry: entry, domain: last.domain, probe: last.probe, cfip: last.cfip,
             generation: runGeneration
@@ -393,7 +393,6 @@ public actor ProbeEngine {
             case .connectionFailed(let message): return message
             case .tlsFailed(let message): return message
             case .httpFailed(let code): return "HTTP \(code)"
-            case .endpointMissing: return "端点缺失"
             case .zone1034: return "1034"
             case .invalidInput(let message): return message
             case .cancelled: return "已取消"
@@ -401,7 +400,6 @@ public actor ProbeEngine {
         }
         if let downloadError = error as? DownloadError {
             switch downloadError {
-            case .timeout: return "超时"
             case .unacceptableStatus(let code): return "HTTP \(code)"
             case .noData: return "无下载体"
             case .invalidURL(let url): return "无效 URL \(url)"

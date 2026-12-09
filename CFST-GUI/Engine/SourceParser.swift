@@ -6,7 +6,8 @@
 //
 // 解析规则与上游 domain/sourceparse/sourceparse.go 对齐：
 // - 逐行处理：去 BOM、空行跳过；
-// - "#" 处理：行尾 "#端口"（ip#port）保留端口，其余 "#" 起为注释并截断；
+// - "#" 处理：行内 "#端口"（ip#port）保留端口（如 "1.2.3.4#8443 # 注释"），
+//   其余 "#" 起为注释并截断；每行行首 BOM 都去掉；
 // - 支持 IPv4 / CIDR、IPv6、ip:port、[ipv6]:port、ip#port、URL 取 host；
 // - 域名用系统 DNS 解析（getaddrinfo，异步封装，不阻塞调用方）；
 // - 去重、候选池上限截断告警。
@@ -20,14 +21,10 @@ import Foundation
 
 // MARK: - 解析结果
 
-/// 解析结果。ports 的键为归一化后的 IP（不含 CIDR），值为该行指定的端口。
+/// 解析结果。
 public struct SourceParseResult: Sendable {
     public var valid: [SourceEntry]
     public var invalid: [String]
-    /// IP -> 行内指定端口（未指定端口的行不在此表内）。
-    public var ports: [String: Int]
-    public var rawLineCount: Int
-    public var candidateCount: Int
     public var warnings: [String]
     /// 是否因达到 pool 上限而截断。
     public var truncated: Bool
@@ -35,17 +32,11 @@ public struct SourceParseResult: Sendable {
     public init(
         valid: [SourceEntry] = [],
         invalid: [String] = [],
-        ports: [String: Int] = [:],
-        rawLineCount: Int = 0,
-        candidateCount: Int = 0,
         warnings: [String] = [],
         truncated: Bool = false
     ) {
         self.valid = valid
         self.invalid = invalid
-        self.ports = ports
-        self.rawLineCount = rawLineCount
-        self.candidateCount = candidateCount
         self.warnings = warnings
         self.truncated = truncated
     }
@@ -97,7 +88,7 @@ public enum SourceParser {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-        var result = SourceParseResult(rawLineCount: lines.count)
+        var result = SourceParseResult()
         var seenKeys = Set<String>()
         var invalidSeen = Set<String>()
         var domainCache: [String: [String]] = [:]
@@ -106,6 +97,7 @@ public enum SourceParser {
         let resolveDeadline = Date().addingTimeInterval(30)
         var lookupBudgetExceeded = false
         var resolveBudgetExceeded = false
+        var ambiguousIPv6PortWarned = false
 
         func addInvalid(_ token: String) {
             let token = token.trimmingCharacters(in: .whitespaces)
@@ -125,9 +117,6 @@ public enum SourceParser {
                 return
             }
             result.valid.append(entry)
-            if let port {
-                result.ports[ip] = port
-            }
         }
 
         for rawLine in lines {
@@ -143,10 +132,21 @@ public enum SourceParser {
             // 3) 本行没有 IP，走原来的域名 / CIDR / URL 逻辑。
             if let ipEntries = extractLineIPs(cleaned, defaultPort: defaultPort) {
                 for (ip, port) in ipEntries {
-                    result.candidateCount += 1
                     if let normalized = normalizeIP(ip) {
                         addEntry(ip: normalized, port: port)
                     }
+                }
+                // 显式 ip:port 不应吞掉同行 CIDR：同行如有 CIDR 也展开。
+                for token in cleaned.components(separatedBy: CharacterSet(charactersIn: ",; \t")) {
+                    let candidate = token.trimmingCharacters(in: .whitespaces)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    guard candidate.contains("/"), normalizeIPToken(candidate) != nil else { continue }
+                    let cidrWarnings = handleCIDR(
+                        candidate, port: nil,
+                        isFull: { result.valid.count >= poolLimit || result.truncated },
+                        addEntry: addEntry, addInvalid: addInvalid
+                    )
+                    result.warnings.append(contentsOf: cidrWarnings)
                 }
                 continue
             }
@@ -165,7 +165,6 @@ public enum SourceParser {
 
             // CIDR（IPv4 展开；IPv6 不展开）。
             if token.contains("/") {
-                result.candidateCount += 1
                 let cidrWarnings = handleCIDR(
                     token, port: tokenPort,
                     isFull: { result.valid.count >= poolLimit || result.truncated },
@@ -175,16 +174,25 @@ public enum SourceParser {
                 continue
             }
 
+            // 无括号 IPv6:端口歧义（如 2001:db8::1:8443）：无法区分是压缩
+            // IPv6 还是裸写的 IPv6:端口，不猜，跳过；IPv6 带端口只认 [ipv6]:port。
+            if isAmbiguousUnbracketedIPv6Port(token) {
+                addInvalid(token)
+                if !ambiguousIPv6PortWarned {
+                    ambiguousIPv6PortWarned = true
+                    result.warnings.append("IPv6 带端口请用 [ipv6]:port 形式（如 [2001:db8::1]:8443），无括号写法无法区分地址与端口，已跳过。")
+                }
+                continue
+            }
+
             // IP 字面量。
             if let normalized = normalizeIP(token) {
-                result.candidateCount += 1
                 addEntry(ip: normalized, port: tokenPort)
                 continue
             }
 
             // 域名：系统 DNS 解析（带预算）。
             if isValidDomain(token) {
-                result.candidateCount += 1
                 if let cached = domainCache[token] {
                     for ip in cached { addEntry(ip: ip, port: tokenPort) }
                     if cached.isEmpty { addInvalid(token) }
@@ -212,7 +220,6 @@ public enum SourceParser {
             }
 
             // 既不是 IP/CIDR 也不是合法域名。
-            result.candidateCount += 1
             addInvalid(token)
         }
 
@@ -227,12 +234,31 @@ public enum SourceParser {
 
     // MARK: - 行清洗与端口提取
 
-    /// 去注释：行尾 "#端口" 保留整行（端口由 extractLinePort 处理），
+    /// 去注释与行首 BOM（每行都去，不只文本开头）。
+    /// "#端口" 标记：# 后 1-5 位数字、其后为空白 / # / 行尾时保留到端口为止
+    ///（如 "1.2.3.4#8443 # 注释" 保留 "1.2.3.4#8443"，不再丢端口）；
     /// 其余 "#" 起截断。返回 nil 表示空行/纯注释行。
     static func cleanLine(_ line: String) -> String? {
         var value = line.trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("\u{FEFF}") {
+            value = String(value.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
         guard !value.isEmpty else { return nil }
-        if hasTerminalHashPort(value) { return value }
+        var index = value.startIndex
+        while index < value.endIndex {
+            guard let hash = value[index...].firstIndex(of: "#") else { break }
+            let after = value[value.index(after: hash)...]
+            let digits = after.prefix(while: { $0.isNumber })
+            if !digits.isEmpty, digits.count <= 5, parsePort(String(digits)) != nil {
+                let rest = after.dropFirst(digits.count)
+                if rest.isEmpty || rest.first == "#" || rest.first?.isWhitespace == true {
+                    let kept = String(value[..<value.index(after.startIndex, offsetBy: digits.count)])
+                        .trimmingCharacters(in: .whitespaces)
+                    return kept.isEmpty ? nil : kept
+                }
+            }
+            index = value.index(after: hash)
+        }
         if let hash = value.firstIndex(of: "#") {
             value = String(value[..<hash]).trimmingCharacters(in: .whitespaces)
         }
@@ -420,7 +446,8 @@ public enum SourceParser {
     // MARK: - IP 归一化与校验
 
     /// 归一化 IP 字面量：IPv4 去前导零；IPv6 转小写。CIDR 原样返回归一化地址部分。
-    /// 非 IP 返回 nil。
+    /// 非 IP 返回 nil。无括号 IPv6:端口歧义（如 2001:db8::1:8443）也返回 nil，
+    /// 见 isAmbiguousUnbracketedIPv6Port。
     public static func normalizeIP(_ token: String) -> String? {
         let token = token.trimmingCharacters(in: .whitespaces)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -428,9 +455,21 @@ public enum SourceParser {
         if token.contains("/") {
             return normalizeIPToken(token)
         }
+        if isAmbiguousUnbracketedIPv6Port(token) { return nil }
         if let value = ipv4Value(token) { return ipv4String(value) }
         if isIPv6(token) { return token.lowercased() }
         return nil
+    }
+
+    /// 无括号 IPv6:端口歧义：token 形如 "<合法 IPv6>:<1-5 位十进制数字>" 时，
+    /// 无法区分是压缩 IPv6（如 fe80::1:2）还是裸写的 IPv6:端口
+    ///（如 2001:db8::1:8443）；一律不认作裸 IP，IPv6 带端口只认 [ipv6]:port。
+    static func isAmbiguousUnbracketedIPv6Port(_ token: String) -> Bool {
+        guard let colon = token.lastIndex(of: ":"), colon != token.startIndex else { return false }
+        let suffix = token[token.index(after: colon)...]
+        guard !suffix.isEmpty, suffix.count <= 5, suffix.allSatisfy({ $0.isNumber }),
+              parsePort(String(suffix)) != nil else { return false }
+        return isIPv6(String(token[..<colon]))
     }
 
     /// 与上游 NormalizeIPToken 对应：IP 或 CIDR 归一化。

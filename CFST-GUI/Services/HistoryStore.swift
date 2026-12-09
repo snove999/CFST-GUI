@@ -129,13 +129,18 @@ public actor HistoryStore {
     /// 合并一批记录：按 address+batchId 去重取最新（只有内容不同且
     /// 测速时间不更旧的记录才替换已存记录，迟到的旧快照不覆盖新结果），
     /// 再清过期、截断到 12000 条（留最新），原子写回。
-    /// 返回 (mergedCount, warning)：warning 用于告知“原文件已留档重建”。
+    /// 返回 (mergedCount, warning)：mergedCount 是本次实际并入的新/更新
+    /// 记录数（不是写回后的总条数）；warning 用于告知“原文件已留档重建”。
     @discardableResult
     public func merge(_ incoming: [StoredHistoryRecord]) throws -> (mergedCount: Int, warning: String?) {
         let (stored, warning) = try loadWithWarning(quarantine: true)
         var byKey = [String: StoredHistoryRecord]()
-        for record in stored { byKey[record.dedupeKey] = record }
+        // 已存记录按时间升序填表，后写的覆盖先写的，去重取最新。
+        for record in stored.sorted(by: { $0.timestamp < $1.timestamp }) {
+            byKey[record.dedupeKey] = record
+        }
         var changed = false
+        var mergedCount = 0
         for record in incoming {
             guard isValid(record) else { continue }
             if let existing = byKey[record.dedupeKey] {
@@ -143,24 +148,22 @@ public actor HistoryStore {
                 if record.timestamp >= existing.timestamp && record != existing {
                     byKey[record.dedupeKey] = record
                     changed = true
+                    mergedCount += 1
                 }
             } else {
                 byKey[record.dedupeKey] = record
                 changed = true
+                mergedCount += 1
             }
         }
         var all = Array(byKey.values)
-        let (_, pruned) = Self.prune(all, now: Date())
+        let (dropped, pruned) = Self.prune(all, now: Date())
         all = pruned
+        if dropped > 0 { changed = true }
         if changed || warning != nil {
             try write(all)
         }
-        return (all.count, warning)
-    }
-
-    /// 清空全部历史。
-    public func clear() throws {
-        try write([])
+        return (mergedCount, warning)
     }
 
     // MARK: - 清理规则
