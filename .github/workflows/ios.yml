@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project CFST-GUI.xcodeproj \
-            -target CFST-GUI \
+            -scheme CFST-GUI \
             -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$GITHUB_WORKSPACE/Build" \
@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project CFST-GUI.xcodeproj \
-            -target CFST-GUI \
+            -scheme CFST-GUI \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$GITHUB_WORKSPACE/Build" \
